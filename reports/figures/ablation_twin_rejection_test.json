@@ -1,0 +1,62 @@
+{
+  "Full training": {
+    "time_slice": {
+      "mean": 1.0,
+      "n_seeds": 3
+    },
+    "measure_swap": {
+      "mean": 1.0,
+      "n_seeds": 3
+    },
+    "entity_drop": {
+      "mean": 0.8944723618090452,
+      "n_seeds": 3
+    },
+    "index_normalize": {
+      "mean": 0.9827956989247312,
+      "n_seeds": 3
+    },
+    "unit_convert": {
+      "mean": 0.9912280701754386,
+      "n_seeds": 3
+    },
+    "chart_type_variant": {
+      "mean": 0.95042194092827,
+      "n_seeds": 3
+    },
+    "log_display": {
+      "mean": 0.927536231884058,
+      "n_seeds": 3
+    }
+  },
+  "Ablation D: no twin negatives": {
+    "time_slice": {
+      "mean": 0.7335299901671583,
+      "n_seeds": 3
+    },
+    "measure_swap": {
+      "mean": 0.8589743589743589,
+      "n_seeds": 3
+    },
+    "entity_drop": {
+      "mean": 0.7403685092127303,
+      "n_seeds": 3
+    },
+    "index_normalize": {
+      "mean": 0.6741935483870968,
+      "n_seeds": 3
+    },
+    "unit_convert": {
+      "mean": 0.48947368421052634,
+      "n_seeds": 3
+    },
+    "chart_type_variant": {
+      "mean": 0.39556962025316456,
+      "n_seeds": 3
+    },
+    "log_display": {
+      "mean": 0.7572463768115942,
+      "n_seeds": 3
+    }
+  }
+}

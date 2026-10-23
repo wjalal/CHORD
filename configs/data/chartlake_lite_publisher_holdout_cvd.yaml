@@ -1,0 +1,17 @@
+# Multi-publisher training: train/dev on World Bank (3 families) + OWID/UNDP schooling; test on the
+# held-out OWID/WHO cardiovascular-mortality family. Same charts as
+# chartlake_lite_publisher_holdout_owid, so its encode/OCR runs are reused. Compare with that
+# dataset's CVD test questions, where training saw no OWID chart at all.
+source: multi
+snapshots: {world_bank: wdi_2026-10-23, owid: owid_2026-10-23}
+dataset_name: chartlake_lite_publisher_holdout_cvd
+indicator_families: [life_expectancy, labor_force, unemployment]
+owid_charts: [schooling, cvd_mortality]
+holdout_family: owid_cvd_mortality
+seed: 42
+n_families: 40
+n_entities: 3
+years: [2016, 2020]
+max_twins_per_chart: null
+themes: [plain, grid, dark, mono]
+holdout_themes: [soft]

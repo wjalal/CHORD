@@ -1,0 +1,16 @@
+# Publisher holdout: train/dev on World Bank WDI (3 families); test on Our World in Data charts
+# whose data come from UNDP (schooling) and WHO (cardiovascular mortality). Different publisher,
+# different processing, different concepts and units.
+source: multi
+snapshots: {world_bank: wdi_2026-10-23, owid: owid_2026-10-23}
+dataset_name: chartlake_lite_publisher_holdout_owid
+indicator_families: [life_expectancy, labor_force, unemployment]
+owid_charts: [schooling, cvd_mortality]
+holdout_family: owid_
+seed: 42
+n_families: 40
+n_entities: 3
+years: [2016, 2020]
+max_twins_per_chart: null
+themes: [plain, grid, dark, mono]
+holdout_themes: [soft]

@@ -1,0 +1,24 @@
+# Site description. EXAMPLE VALUES: fill in from `sinfo`, `nvidia-smi`, and the administrator.
+# No credentials, no account passwords, no data root (that is given per node at run time).
+scheduler: unknown            # slurm | pbs | none — verify with `sinfo` / `sbatch --version`
+verified: false               # set true only after an administrator confirmed the fields below
+node:
+  gpus: 1
+  gpu_model: A100
+  gpu_memory_gb: unknown      # 40 or 80 — confirm with nvidia-smi before choosing batch sizes
+  cpus: 32
+  ram_gb: unknown
+limits:
+  per_member_window_hours: 16 # whole-account quota until renewal is confirmed
+  planned_ceiling_hours: 14   # leave ~2 h reserve
+  max_job_walltime: "14:00:00"  # use the site's stricter limit if smaller
+  concurrent_members: unknown # do not assume four nodes can run simultaneously
+  queued_time_charged: unknown
+storage:
+  data_root_example: /scratch/<user>/chord   # per node; scratch may be purged — check site policy
+  shared_artifact_location: unknown          # where slot handoffs are readable by the next owner
+members:                      # roles only; each owner submits only their own jobs
+  - {slot: 1, role: A, owner: member_a}
+  - {slot: 2, role: B, owner: member_b}
+  - {slot: 3, role: C, owner: member_c}
+  - {slot: 4, role: D, owner: member_d}

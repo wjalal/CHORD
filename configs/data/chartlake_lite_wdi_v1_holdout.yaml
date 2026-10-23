@@ -1,0 +1,15 @@
+# Same charts as chartlake_lite_wdi_v1, but a SOURCE-FAMILY holdout: every unemployment lineage is
+# test; life expectancy + labor force lineages are split into train/dev. Measures, units and value
+# ranges of the test family are never seen in training.
+source: world_bank
+snapshot: wdi_2026-10-23
+dataset_name: chartlake_lite_wdi_v1_holdout_unemployment
+indicator_families: [life_expectancy, labor_force, unemployment]
+holdout_family: wdi_unemployment
+seed: 42
+n_families: 40
+n_entities: 3
+years: [2016, 2020]
+max_twins_per_chart: null
+themes: [plain, grid, dark, mono]
+holdout_themes: [soft]

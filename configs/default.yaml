@@ -1,0 +1,12 @@
+# Project-wide defaults. Node-specific paths (the data root) are NEVER set here:
+# pass --data-root /path/on/this/node (or export CHORD_DATA_ROOT) at run time.
+seed: 42
+candidate_ks: [10, 20, 50]
+selection:
+  candidate_k: 20         # pool handed to the pair selector (fixture corpus is ~25 charts)
+  budget: 2
+  weights: {alpha: 1.0, beta: 1.0, gamma: 1.0}   # tuned on dev only once a learned scorer exists
+evaluation:
+  bootstrap_resamples: 2000
+  bootstrap_unit: lineage_group
+ledger: ledger/allocations.jsonl

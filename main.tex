@@ -1,0 +1,548 @@
+% CHORD: academic revision of the supplied research proposal.
+% Self-contained: all figures and references are embedded in this file.
+% Compile with: pdflatex CHORD_proposal.tex (twice).
+\documentclass[11pt,letterpaper]{article}
+\usepackage[top=.82in,bottom=.82in,left=.83in,right=.83in,headheight=14pt,headsep=.20in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{newtxtext,newtxmath}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{placeins}
+\usepackage{needspace}
+\usepackage{fancyhdr}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xurl}
+\usepackage{hyperref}
+
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,shapes.geometric,decorations.pathreplacing}
+\definecolor{ChordInk}{HTML}{243C52}
+\definecolor{ChordTeal}{HTML}{216C70}
+\definecolor{ChordAmber}{HTML}{946328}
+\definecolor{ChordLight}{HTML}{F1F5F7}
+\definecolor{ChordSoft}{HTML}{EEF5F3}
+\definecolor{ChordWarm}{HTML}{FAF4EB}
+\definecolor{ChordGray}{HTML}{5C6770}
+\tikzset{
+  chordbox/.style={draw=ChordInk!65, fill=white, rounded corners=2pt,
+    line width=.65pt, align=center, font=\sffamily\fontsize{9}{11}\selectfont, inner sep=6pt},
+  chordarrow/.style={-{Latex[length=2.2mm]}, draw=ChordInk, line width=.8pt},
+  chordoptional/.style={chordarrow, dashed, draw=ChordGray},
+  chordlabel/.style={font=\sffamily\fontsize{8}{9.5}\selectfont, text=ChordGray, align=center},
+  chordband/.style={draw=ChordInk!15, fill=ChordLight, rounded corners=3pt, line width=.5pt}
+}
+
+\hypersetup{colorlinks=true,linkcolor=ChordInk,citecolor=ChordTeal,urlcolor=ChordTeal,
+  pdftitle={CHORD: Composable Multi-Chart Retrieval},pdfauthor={Sachin Deb},
+  pdfsubject={Research proposal; academic revision}}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\sffamily CHORD: COMPOSABLE MULTI-CHART RETRIEVAL}
+\fancyhead[R]{\footnotesize\sffamily RESEARCH PROPOSAL}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{.3pt}
+\setlength{\parindent}{1.15em}
+\setlength{\parskip}{3pt}
+\linespread{1.035}
+\setlength{\emergencystretch}{2em}
+\captionsetup{font=small,labelfont=bf,labelsep=period,skip=7pt}
+\setlength{\textfloatsep}{15pt plus 2pt minus 2pt}
+\setlength{\intextsep}{14pt plus 2pt minus 2pt}
+\renewcommand{\topfraction}{.88}
+\renewcommand{\bottomfraction}{.8}
+\renewcommand{\textfraction}{.1}
+\renewcommand{\floatpagefraction}{.75}
+\setcounter{topnumber}{3}
+\setcounter{totalnumber}{4}
+\setlist{nosep,leftmargin=*}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\chord}{\textsc{Chord}}
+\newcommand{\chartlake}{\textsc{ChartLake}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\smalltable}{\small\renewcommand{\arraystretch}{1.18}\setlength{\tabcolsep}{5pt}}
+\begin{document}
+\thispagestyle{empty}
+\begin{center}
+  {\small\sffamily\scshape Research Proposal}\par
+  \vspace{9pt}
+  {\LARGE\bfseries CHORD: Composable Multi-Chart Retrieval}\par
+  \vspace{9pt}
+  {\large Sachin Deb, Wasif Jalal, S M Nayeemul Islam}\par
+  \vspace{4pt}
+  {\normalsize September 29, 2026}
+\end{center}
+\vspace{6pt}
+\begin{abstract}
+Retrieving charts independently by their relevance to a question does not ensure that the resulting evidence can be combined. Cross-chart reasoning also requires alignment of entities, temporal coverage, units, and transformations. This proposal introduces \emph{composable multi-chart retrieval}: selecting a small evidence set together with an alignment plan that supports the requested operation. The proposed \chord{} framework learns a virtual schema for each chart, estimates operation-specific compatibility between charts, and uses these estimates to select a connected evidence set. Its training strategy derives supervision from the provenance of rendered charts, including counterfactual variants that alter one alignment facet while preserving topical similarity. Training proceeds from relevance and compatibility learning to set-level selection, with execution-grounded reinforcement learning considered as an optional extension. The accompanying \chartlake{} benchmark will combine a synthetic, executable track with a human-verified real-chart track. Evaluation will distinguish evidence relevance, composability, downstream answer accuracy, and computational cost, with particular attention to transfer from rendered to naturally occurring charts.
+\end{abstract}
+\vspace{3pt}
+
+\section{Motivation}
+
+A question may require several individually relevant charts whose underlying data must be aligned before an answer can be derived. For example, identifying the EU country with the largest gap between renewable growth and electricity-price growth over 2015--2020 requires evidence about both measures, covering the same countries and a compatible period. A retriever that scores each chart independently may return charts on the correct topics while overlooking differences in temporal coverage, normalization, units, or scale. Such evidence can be relevant without being jointly sufficient for the requested comparison.
+
+This proposal investigates retrieval at the level of a \emph{composable evidence set}, rather than a collection of independently ranked charts. The distinction is illustrated in Figure~\ref{fig:composability}. Related work on multi-table retrieval motivates the use of inter-object compatibility, but transferring this approach to charts requires recovering structure that is represented visually rather than exposed as a textual schema.
+
+The central methodological opportunity is that rendered charts retain the relational structure of their source tables. By preserving this provenance during rendering, it should be possible to construct chart--chart compatibility labels, executable multi-chart questions, and carefully controlled negative examples. \chord{} uses this supervision to learn which charts can be combined for a question, rather than relying exclusively on prompted selection or manually specified compatibility rules.
+
+\begin{figure}[tbp]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[chordbox,fill=ChordLight,text width=15.55cm,minimum height=.85cm] at (8.05,.25)
+  {\textbf{Question:} Which EU country had the largest gap between renewable growth\\
+   and electricity-price growth over 2015--2020?};
+  \foreach \x/\tag/\title in {0/A/Renewable growth,5.45/B/Electricity-price growth,10.9/{B'}/Electricity-price growth}{
+    \draw[draw=ChordInk!55,fill=white,rounded corners=2pt] (\x,-.62) rectangle ++(5.15,-3.75);
+    \node[font=\sffamily\fontsize{9}{11}\selectfont\bfseries,text=ChordInk,anchor=north] at (\x+2.575,-.82) {Chart $\tag$: \title};
+    \draw[ChordGray,line width=.55pt] (\x+.65,-2.91) -- (\x+.65,-1.5);
+    \draw[ChordGray,line width=.55pt] (\x+.65,-2.91) -- (\x+4.48,-2.91);
+  }
+  \draw[ChordTeal,line width=1.15pt] (.7,-2.65) -- (1.5,-2.47) -- (2.3,-2.53) -- (3.1,-1.92) -- (4.43,-1.65);
+  \draw[ChordInk,dashed,line width=.95pt] (.7,-2.73) -- (1.5,-2.61) -- (2.3,-2.24) -- (3.1,-2.35) -- (4.43,-2.03);
+  \foreach \x in {5.45,10.9}{
+    \draw[ChordTeal,line width=1.15pt] (\x+.7,-2.63) -- (\x+1.5,-2.42) -- (\x+2.3,-2.55) -- (\x+3.1,-2.18) -- (\x+4.43,-1.84);
+    \draw[ChordInk,dashed,line width=.95pt] (\x+.7,-2.79) -- (\x+1.5,-2.66) -- (\x+2.3,-2.39) -- (\x+3.1,-2.51) -- (\x+4.43,-2.27);
+  }
+  \foreach \x in {0,5.45}{
+    \node[chordlabel,anchor=north west] at (\x+.6,-3.00) {2015};
+    \node[chordlabel,anchor=north east] at (\x+4.53,-3.00) {2020};
+    \node[chordlabel,text=ChordTeal] at (\x+2.575,-3.85) {Same countries; annual observations};
+  }
+  \node[chordlabel,anchor=north west] at (11.5,-3.00) {2010};
+  \node[chordlabel,anchor=north east] at (15.43,-3.00) {2015};
+  \node[chordlabel,text=ChordAmber] at (13.475,-3.85) {Same topic; different time window};
+  \node[chordbox,fill=ChordSoft,draw=ChordTeal,text width=9.95cm,minimum height=.75cm] at (5.3,-5.08)
+    {$\{A,B\}$: evidence aligned to the requested period};
+  \node[chordbox,fill=ChordWarm,draw=ChordAmber,dashed,text width=4.65cm,minimum height=.75cm] at (13.475,-5.08)
+    {$\{A,B'\}$: alignment fails};
+  \draw[chordarrow,draw=ChordTeal] (2.575,-4.37) -- (2.575,-4.69);
+  \draw[chordarrow,draw=ChordTeal] (8.025,-4.37) -- (8.025,-4.69);
+  \draw[chordoptional,draw=ChordAmber] (13.475,-4.37) -- (13.475,-4.69);
+\end{tikzpicture}
+}
+\caption{Relevance does not imply composability. Charts $B$ and $B'$ concern the same measure and are visually similar, but only $B$ covers the period needed to combine it with $A$ for the stated question. The curves are schematic and do not represent empirical observations.}
+\label{fig:composability}
+\end{figure}
+
+\section{Conceptual Foundations}
+
+The proposed framework builds on four retrieval approaches: EnrichIndex, SAGE, CORE-T, and REaR. Their combination of offline enrichment, structured candidate expansion, compatibility-aware selection, and low-cost online inference provides the methodological foundation for this project.
+
+EnrichIndex~\cite{enrichindex} enriches documents or tables offline with a purpose statement, a summary, and question--answer pairs, then indexes these representations alongside the original content. The reported results include an approximately 11.7-point improvement in Recall@10 over a strong online reranker, with approximately 293-fold fewer online tokens. The relevance to \chord{} is primarily architectural: expensive interpretation can be performed once per indexed object rather than repeated for every query.
+
+SAGE~\cite{sage} constructs a chunk-level graph from metadata similarities, applies 95th-percentile pruning, and expands initial retrieval results by one hop before reranking. The reported recall improvements are 5.7 points on OTT-QA and 8.5 points on STaRK. This approach motivates a sparse compatibility graph over candidate charts, although the edges in \chord{} will represent learned, operation-specific alignment rather than metadata similarity alone.
+
+CORE-T~\cite{coret} combines LLM-generated table purposes with a precomputed compatibility cache based on key--foreign-key-style constraints. An LLM selects a join-coherent table set, after which an additive adjustment step restores tables removed too aggressively. Reported improvements reach 22.7 points in table-selection F1 over dense retrieval in pooled, open-book text-to-SQL. Its distinction between initial selection and evidence restoration is particularly relevant when an otherwise weakly relevant object is needed to connect the evidence.
+
+REaR~\cite{rear} follows a retrieve--expand--refine procedure using precomputed column embeddings without LLM calls in the retrieval pipeline. Its reported performance is comparable to ARM and JAR at roughly three to five times lower latency. Together, these four approaches motivate moving expensive representation work offline while making online selection sensitive to relations among the retrieved objects.
+
+The proposed departure concerns both modality and supervision. The four approaches use training-free retrieval procedures and rely on explicit textual structure. \chord{} instead seeks to learn compatibility from chart images and to train the selector against the requirements of multi-chart reasoning.
+
+\section{Related Work}
+
+\subsection{Chart Question Answering and Chart Retrieval}
+
+MultiChartQA, PolyChartQA, MultiChartQA-R, and ChartQAPro provide the chart-reasoning context for this proposal~\cite{multichartqa,polychartqa,multichartqar,chartqapro}. This line of work highlights the difficulty of reasoning across charts, but that challenge is distinct from locating the required evidence in a large pool. In the benchmark settings considered here, charts are generally supplied to the reader. MultiChartQA-R additionally includes a retrieval stress condition with approximately 512 charts and 1,212 questions, but does not introduce a learned composability-aware retriever.
+
+ChartFinder and its CRBench benchmark are the closest text-to-chart retrieval comparison~\cite{chartfinder}. CRBench contains 326 business-intelligence queries over 21,862 charts, including near-duplicate distractors, but associates each query with a single target chart. The NAACL 2024 multimodal chart-retrieval study compares OCR-based representations, DePlot-based derendering, and image encoders~\cite{multimodalchartretrieval}. These approaches address chart relevance; the additional requirement in the present proposal is that multiple retrieved charts support a shared reasoning operation.
+
+\subsection{Visual Retrieval and Multimodal RAG}
+
+Chart-MRAG Bench evaluates retrieval-augmented reasoning with text and charts while treating each chart as an independent retrieval unit~\cite{chartmrag}. ColPali and ViDoRe, together with DSE, ColQwen, and VDocRAG, motivate the use of contrastively trained visual representations and late-interaction retrieval~\cite{colpali}. In the formulation considered here, these representations provide a relevance signal but do not, by themselves, specify whether the underlying data in two charts can be aligned.
+
+Relevant multimodal RAG systems include M3DocRAG, VisRAG, ViDoRAG, VisDoM, and MoLoRAG~\cite{m3docrag,visdom,mmragsurvey}. Their use of multi-page evidence, graph expansion, or agentic search is related to the proposed selection problem. The distinction relevant to this proposal is between links based on page similarity or document layout and links that represent compatibility of the data encoded by charts. WikiMixQA provides a further motivation by examining questions that require evidence from both tables and charts and by highlighting the difficulty introduced by retrieval from longer documents~\cite{wikimixqa}.
+
+\subsection{Visualization Search and Multi-Table Retrieval}
+
+Chart2Vec, structure-aware visualization retrieval, and DeepEye-style line-chart similarity represent a complementary visualization-search tradition~\cite{chart2vec}. These methods use declarative specifications or visualization context for tasks such as recommendation and dashboard organization, rather than retrieving a question-conditioned, composable set directly from pixels. Practitioner tools such as DataTile likewise illustrate the practical importance of matching chart labels when combining evidence~\cite{datatile}.
+
+The multi-table retrieval literature, including JAR, ARM, DeepJoin, and the four approaches discussed above, motivates set-level reasoning over compatible objects. The proposed contribution is not the general idea of join-aware retrieval. It is the combination of operation-typed chart compatibility, visually inferred structure, provenance-derived supervision, and explicit set-level evaluation. Table~\ref{tab:positioning} summarizes this positioning.
+
+\begin{table}[tbp]
+\centering
+\smalltable
+\caption{Positioning of composable multi-chart retrieval relative to the research areas reviewed in this proposal.}
+\label{tab:positioning}
+\begin{tabularx}{\linewidth}{@{}p{.22\linewidth}YY@{}}
+\toprule
+Research area & Primary focus & Additional requirement in this proposal \\
+\midrule
+Multi-chart QA & Reasoning over a supplied chart collection & Identify the required evidence within a pooled chart lake \\
+Text-to-chart retrieval & Rank charts by query relevance & Retrieve jointly usable charts rather than one target \\
+Visual document RAG & Retrieve and reason over pages or visual units & Model alignment of the data encoded by charts \\
+Visualization search & Similarity, recommendation, or dashboard context & Infer compatibility from pixels for a specific question \\
+Multi-table retrieval & Join-aware selection using explicit schemas & Learn comparable structural signals from chart images \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Problem Formulation}
+
+Let $q$ denote a natural-language question and let $\mathcal{C}=\{c_1,\ldots,c_N\}$ be a pooled collection of chart images, optionally accompanied by captions. Source and dashboard identifiers are removed. This open-book condition, analogous to removing database identifiers in CORE-T, prevents the task from reducing to locating a known dashboard. The retriever returns
+\begin{equation}
+  (S,A), \qquad S\subseteq\mathcal{C},
+\end{equation}
+where $S$ is a small evidence set and $A$ is an alignment plan describing how its members can be combined.
+
+Two charts are \emph{composable for a question} when the facets required by the question align. These facets include shared entities, such as countries, products, or genes; temporal overlap at a usable granularity; and comparable measures, including the required units, normalization, and transformations. Compatibility is typed by the intended operation: comparison, difference or ratio at an aligned point, trend alignment, part-of-whole reasoning, or bridging. A bridge chart supplies a mapping between the keys used by other charts, even when its direct relevance to the question is limited.
+
+The task therefore separates three levels of assessment. Relevance concerns an individual chart in relation to the query; composability concerns a relation between charts under the query's requirements; and answerability concerns the evidence set as a whole. Successful retrieval must include the reference evidence, recover the alignments used by the reference reasoning, enable a fixed reader to answer the question, and avoid unnecessarily large sets.
+
+\section{Scope of the Novelty Claim}
+
+The preliminary literature audit recorded for this proposal is dated September 29, 2026. Within the works covered by that audit, the gap is the absence of a unified formulation that defines chart--chart composability, learns it from supervision, evaluates retrieval against it at the set level, and supplies a dataset for that purpose. The novelty claim is therefore limited to the reviewed literature, and the audit will be updated before submission.
+
+Three comparisons are especially important. ChartFinder already renders charts from Kaggle tables and uses provenance to generate training captions, making it a close methodological precedent~\cite{chartfinder}. The proposed distinction is to retain and exploit relational provenance for compatibility supervision. MultiChartQA-R studies retrieval as the candidate pool grows, but that evaluation condition is distinct from a learned chart-set retrieval method~\cite{multichartqar}. Chart-MRAG Bench supplies a chart-aware RAG benchmark, whereas \chord{} proposes a retrieval method and metrics that explicitly account for inter-chart alignment~\cite{chartmrag}.
+
+The multimodal document-RAG survey organizes prior systems by aspects such as domain, modality, granularity, and graph or agent extensions~\cite{mmragsurvey}. The present proposal uses a different organizing question: whether the selected visual evidence can support the same data-level operation. Establishing this distinction empirically, rather than relying on an unrestricted claim of priority, will be central to the final paper.
+
+\section{Research Challenges}
+
+The first challenge is that a chart's schema is latent in its rendered representation. Entities, units, time ranges, scale indicators, and qualifications may appear in axes, legends, or footnotes. Recovering these signals is necessary before applying constraints analogous to those used in table retrieval. The NAACL 2024 chart-retrieval study reports difficulties with derendering complex charts~\cite{multimodalchartretrieval}.
+
+A second challenge is the difference between semantic similarity and operational compatibility. Charts about the same phenomenon may encode different quantities, aggregations, or transformations. For example, daily COVID-19 cases shown as a seven-day average on a logarithmic scale encode different information from cumulative cases on a linear scale. Their topical proximity does not establish that they support the same comparison. Conversely, a bridge chart may contribute little to the initial relevance score while remaining essential for aligning the rest of the evidence.
+
+The third challenge is set-level selection. Independent top-$k$ scores do not express the requirement that several charts jointly form a usable evidence structure. Candidate selection must account for connectivity and redundancy as well as relevance, while remaining efficient enough for a large pooled corpus.
+
+Finally, compatibility annotations are costly to obtain from naturally occurring charts. Human verification requires inspecting the relevant facets of multiple figures, often across reports with different styles and conventions. Dual or truncated axes, stacked areas, per-capita qualifications, three-dimensional pies, and crowded legends further complicate this process. A practical method must therefore tolerate uncertain facet recovery rather than depend on perfect parsing.
+
+\section{The Proposed CHORD Framework}
+\label{sec:method}
+
+\subsection{Offline Chart Representations}
+
+A vision--language encoder will produce two representations for each chart. The first is a set of multi-vector relevance tokens for ColPali-style late-interaction search. The second is a learned \emph{virtual schema} consisting of five facet slots:
+\begin{equation}
+ F(c)=\bigl(f_{\mathrm{entity}},\, f_{\mathrm{measure+unit}},\,
+ f_{\mathrm{time}},\, f_{\mathrm{transform}},\, f_{\mathrm{type}}\bigr).
+\end{equation}
+Learned queries will extract these slots from the visual representation. The entity slot summarizes categorical-axis or legend entities; the time slot represents span and granularity; and the transformation slot captures distinctions such as logarithmic scaling, normalization, per-capita adjustment, and cumulative quantities. The remaining slots represent the measure and its unit, and the chart type. An optional text purpose statement may be retained for hybrid retrieval, following the offline-enrichment motivation of EnrichIndex.
+
+\subsection{Typed Compatibility and Query Conditioning}
+
+Typed bilinear heads will estimate pairwise compatibility from the facet slots. The proposed operation-specific scores are
+\begin{equation}
+ s_{\omega}(c_i,c_j),\qquad
+ \omega\in\{\mathrm{compare},\mathrm{ratio},\mathrm{trend\mbox{-}align},
+ \mathrm{part\mbox{-}of\mbox{-}whole},\mathrm{bridge}\}.
+\end{equation}
+The task taxonomy also includes differences at aligned points, as described in the problem formulation. Because facet vectors are cached, candidate-pair scoring requires a small number of vector operations rather than repeated visual encoding.
+
+The query encoder will produce both retrieval tokens and a prediction of the alignments required by the question. These requirements may specify shared country entities, at least three years of temporal overlap, or two measures whose relationship is compatible with the requested ratio. They will gate the compatibility heads so that the same chart pair need not receive the same interpretation for every question.
+
+\subsection{Online Evidence-Set Selection}
+
+Online inference will begin with late-interaction retrieval of approximately $K=50$ candidate charts. Pairwise compatibility scores will define a facet graph over these candidates, with weak edges removed by a learned threshold. A greedy marginal-gain procedure will then select a set using a learned scorer that rewards relevance and connectivity while penalizing redundancy. A final restoration pass will reconsider strongly connected charts omitted during selection, following the motivation of CORE-T's additive adjustment step.
+
+Figure~\ref{fig:architecture} summarizes the offline--online division. The expensive visual representations are computed once per chart; each query subsequently requires a retrieval pass, candidate-pair scoring, and set selection. The principal efficiency hypothesis is that this structure can capture useful inter-chart relationships without the repeated visual reasoning required by an agentic search pipeline.
+
+\begin{figure}[tbp]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \draw[chordband] (-.2,.55) rectangle (16.1,-3.15);
+  \node[font=\sffamily\fontsize{9}{11}\selectfont\bfseries,text=ChordInk,anchor=west] at (.03,.23) {OFFLINE: ONE REPRESENTATION PER CHART};
+  \node[chordbox,text width=2.7cm,minimum height=1.12cm] (image) at (1.55,-1.4) {Chart image\\{\fontsize{8}{9.5}\selectfont Optional caption}};
+  \node[chordbox,text width=2.7cm,minimum height=1.12cm] (encoder) at (5.20,-1.4) {\textbf{VLM encoder}\\{\fontsize{8}{9.5}\selectfont Learned facet queries}};
+  \node[chordbox,text width=6.95cm,minimum height=.88cm] (rel) at (12.02,-.77) {Multi-vector relevance tokens\\{\fontsize{8}{9.5}\selectfont Late-interaction retrieval index}};
+  \node[chordbox,text width=6.95cm,minimum height=1.22cm,fill=ChordSoft] (facets) at (12.02,-2.14)
+    {\textbf{Virtual schema: five facet slots}\\{\fontsize{8}{9.5}\selectfont Entities \;|\; Measure + unit \;|\; Time\\Transform \;|\; Chart type}};
+  \draw[chordarrow] (image) -- (encoder);
+  \draw[chordarrow] (encoder.east) -- ++(.48,0) |- (rel.west);
+  \draw[chordarrow] (encoder.east) -- ++(.48,0) |- (facets.west);
+  \draw[chordband,fill=white] (-.2,-3.54) rectangle (16.1,-9.74);
+  \node[font=\sffamily\fontsize{9}{11}\selectfont\bfseries,text=ChordInk,anchor=west] at (.03,-3.89) {ONLINE: RETRIEVE, CONNECT, SELECT, RESTORE};
+  \node[chordbox,text width=3.6cm,minimum height=.82cm,fill=ChordLight] (query) at (2.02,-4.87) {Question $q$ + query encoder};
+  \node[chordbox,text width=7.0cm,minimum height=.82cm,fill=ChordSoft] (gate) at (12.0,-4.87) {Question-conditioned facet requirements\\{\fontsize{8}{9.5}\selectfont Gate operation-specific compatibility heads}};
+  \draw[chordarrow] (query.east) -- node[chordlabel,above] {Required alignment} (gate.west);
+  \node[chordbox,text width=3.12cm,minimum height=2.05cm] (retrieve) at (1.73,-6.95)
+    {\textbf{1. Retrieve}\\Late-interaction search\\{\fontsize{8}{9.5}\selectfont Top $K\!\approx\!50$ charts}};
+  \node[chordbox,text width=3.12cm,minimum height=2.05cm] (graph) at (5.84,-6.95)
+    {\textbf{2. Connect}\\Typed facet graph\\{\fontsize{8}{9.5}\selectfont Pair scores; edge pruning}};
+  \node[chordbox,text width=3.12cm,minimum height=2.05cm] (select) at (9.95,-6.95)
+    {\textbf{3. Select}\\Greedy marginal gain\\{\fontsize{8}{9.5}\selectfont Relevance + links\\less redundancy}};
+  \node[chordbox,text width=3.12cm,minimum height=2.05cm] (restore) at (14.06,-6.95)
+    {\textbf{4. Restore}\\Recover evidence\\{\fontsize{8}{9.5}\selectfont Re-add omitted charts\\with strong connections}};
+  \draw[chordarrow] (query.south) -- ++(0,-.36) -| (retrieve.north);
+  \draw[chordarrow] (retrieve) -- (graph);
+  \draw[chordarrow] (graph) -- (select);
+  \draw[chordarrow] (select) -- (restore);
+  \draw[chordarrow,draw=ChordTeal] (gate.south) -- ++(0,-.36) -| (graph.north);
+  \node[chordbox,text width=6.4cm,minimum height=.9cm,fill=ChordSoft,draw=ChordTeal] (output) at (12.15,-9.06)
+    {Small evidence set $S$ + alignment plan $A$};
+  \draw[chordarrow] (restore.south) -- (restore.south |- output.north);
+  \node[chordlabel,text width=6.0cm] at (3.40,-9.06)
+    {Cached relevance tokens and facet slots are reused.\\Charts are not re-encoded for each query.};
+\end{tikzpicture}
+}
+\caption{The proposed \chord{} architecture. Offline encoding yields both relevance tokens and a five-slot virtual schema. Online retrieval is followed by question-conditioned compatibility scoring, graph-based set selection, and restoration of omitted evidence. The output includes an evidence set and an alignment plan.}
+\label{fig:architecture}
+\end{figure}
+
+\section{Provenance-Supervised Training}
+
+The training strategy relies on preserving the relational structure of the tables from which charts are rendered. This provenance supplies supervision for both chart facets and cross-chart reasoning. Figure~\ref{fig:training} shows the resulting data-construction and training process.
+
+\subsection{Data Construction}
+
+The proposed source collections include Spider, BIRD, BEAVER, and MMQA, together with open-data tables from the World Bank, Eurostat, Our World in Data, and data.gov. The intent is to combine sources with documented structure with a broader range of topics and chart appearances. The planned training collection contains approximately 100,000--500,000 rendered charts.
+
+Rendering will use Matplotlib, Plotly, or Vega-Lite, with chart types matched to the data and randomized themes, legends, tick density, aspect ratios, and mild visual noise. For every chart, the pipeline will retain a provenance record containing the source frame, keys, units, transformations, and temporal coverage. ChartFinder provides the precedent for scalable table-to-chart generation; the additional component here is retaining the information needed to supervise relations between charts~\cite{chartfinder}.
+
+For each chart, the pipeline will create one to four \emph{single-facet counterfactuals}. These variants alter one property relevant to alignment, such as absolute versus per-capita values, linear versus logarithmic presentation, monthly versus quarterly aggregation, temporal coverage, currency or unit, or the entity subset. When the alteration violates the alignment required by a sampled question, the variant serves as a hard negative. The purpose is to preserve topical and visual similarity while testing whether the model attends to the relevant facet.
+
+Questions will be generated by sampling typed programs over two to four charts in the source join graph. Program types will include comparison, ratios at aligned points, trend correlation, and bridge-dependent reasoning. Each program will first be executed on the source data to obtain a reference answer, then verbalized by an LLM. Only questions that pass a round-trip check, in which a solver over the reference data reproduces the answer, will be retained. The resulting instance will include the question, reference chart set, alignment keys, executable program, and answer.
+
+\subsection{Stage A: Representation and Compatibility Learning}
+
+The first stage will jointly optimize three objectives. A relevance loss, $\mathcal{L}_{\mathrm{rel}}$, will use query--chart InfoNCE with in-batch negatives and counterfactual variants. An auxiliary facet loss, $\mathcal{L}_{\mathrm{facet}}$, will predict unit class, temporal granularity and span, transformation flags, and entity sets from provenance labels. These prediction heads serve as training supervision and will not be required at inference.
+
+A pairwise objective, $\mathcal{L}_{\mathrm{pair}}$, will provide operation-specific contrastive supervision, requiring compatible pairs to score above counterfactual pairs by a margin. A calibrated binary cross-entropy component on labeled pairs will additionally support interpreting compatibility scores as graph-edge weights. This stage is intended to establish useful chart representations before training the selector against entire evidence sets.
+
+\subsection{Stage B: Set-Level Selection}
+
+The second stage will use a listwise objective over sampled candidate pools. The reference evidence set will be ranked above both a relevance-only top-$k$ set and a corrupted set in which one reference chart is replaced by its counterfactual variant. The latter comparison isolates the failure of interest: relevance can remain nearly unchanged while the evidence ceases to support the required alignment. Differentiable subset selection using Gumbel top-$k$ is proposed to allow gradients from this objective to update the encoder.
+
+\subsection{Stage C: Optional Execution-Grounded Reinforcement Learning}
+
+An optional third stage will optimize the selector using a frozen reader in the Qwen2.5-VL-7B class. The reward will combine answer correctness with a penalty on evidence-set size, and the proposed optimization method is GRPO. Because answers can be checked against execution on the source data, the reward need not depend solely on a model-based judge.
+
+This stage will test whether downstream answer feedback improves selection beyond supervised relevance and compatibility objectives. Bridge-chart recovery is a particular focus: a chart may be essential for answering even when its individual relevance is weak. Stage C is a stretch objective and should be evaluated separately from the core supervised method.
+
+\subsection{Transfer to Real Charts}
+
+Style randomization and caption dropout will be applied throughout training to reduce dependence on rendering conventions or explanatory text. A small human-verified real-chart split is planned for adaptation. Zero-shot transfer and adapted performance will be reported separately so that gains from synthetic provenance supervision are not conflated with gains from real-chart supervision.
+
+\begin{figure}[tbp]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[chordbox,text width=4.15cm,minimum height=1.40cm,fill=ChordLight] (tables) at (2.22,0)
+    {\textbf{Source tables}\\Relational corpora\\Open-data tables};
+  \node[chordbox,text width=4.55cm,minimum height=1.40cm,fill=ChordSoft] (provenance) at (8.05,0)
+    {\textbf{Retained provenance}\\Keys and units\\Transforms and time spans};
+  \node[chordbox,text width=4.15cm,minimum height=1.40cm] (render) at (13.85,0)
+    {\textbf{Randomized rendering}\\Styles and layouts\\Legends and chart types};
+  \draw[chordarrow] (tables) -- (provenance);
+  \draw[chordarrow] (provenance) -- (render);
+  \node[chordbox,text width=4.15cm,minimum height=1.53cm] (programs) at (2.22,-2.18)
+    {\textbf{Executable questions}\\Sample 2--4-chart programs;\\execute for reference answers};
+  \node[chordbox,text width=4.55cm,minimum height=1.53cm] (verify) at (8.05,-2.18)
+    {\textbf{Verbalize and verify}\\LLM question generation;\\round-trip answer validation};
+  \node[chordbox,text width=4.15cm,minimum height=1.53cm,fill=ChordWarm,draw=ChordAmber] (twins) at (13.85,-2.18)
+    {\textbf{Chart sets + counterfactuals}\\1--4 variants per chart;\\change one alignment facet};
+  \draw[chordarrow] (tables) -- (programs);
+  \draw[chordarrow] (programs) -- (verify);
+  \draw[chordarrow] (render) -- (twins);
+  \draw[chordarrow] (provenance) -- (verify);
+  \node[chordbox,text width=14.95cm,minimum height=1.40cm,fill=ChordLight] (data) at (8.05,-4.10)
+    {\textbf{Training instance:} question, reference chart set, alignment keys, program, answer, and hard negatives};
+  \draw[chordarrow] (verify) -- (data);
+  \draw[chordarrow] (twins.south) -- (twins.south |- data.north);
+  \node[chordbox,text width=4.15cm,minimum height=1.90cm] (a) at (2.22,-6.25)
+    {\textbf{Stage A: representations}\\$\mathcal{L}_{\mathrm{rel}} + \mathcal{L}_{\mathrm{facet}} + \mathcal{L}_{\mathrm{pair}}$\\{\fontsize{8}{9.5}\selectfont Relevance + facet supervision\\Operation-specific pairs}};
+  \node[chordbox,text width=4.55cm,minimum height=1.90cm] (b) at (8.05,-6.25)
+    {\textbf{Stage B: set selection}\\Listwise ranking + Gumbel top-$k$\\{\fontsize{8}{9.5}\selectfont Reference sets vs. corrupted sets}};
+  \node[chordbox,text width=4.15cm,minimum height=1.90cm,dashed,draw=ChordGray] (c) at (13.85,-6.25)
+    {\textbf{Stage C: optional RL}\\Frozen reader + GRPO\\{\fontsize{8}{9.5}\selectfont Correctness less set-size penalty}};
+  \draw[chordarrow] (data.south) -- ++(0,-.22) -| (a.north);
+  \draw[chordarrow] (a) -- (b);
+  \draw[chordoptional] (b) -- (c);
+  \node[chordlabel,text width=15.55cm] at (8.05,-7.68)
+    {Across stages: style randomization, caption dropout, and separately reported zero-shot / adapted real-chart evaluation.};
+\end{tikzpicture}
+}
+\caption{Provenance-derived supervision and staged training. Source tables support both executable questions and chart rendering. Retained provenance links reference evidence to its alignment requirements, while single-facet counterfactuals provide hard negatives. Representation learning and set-level training form the core method; execution-grounded reinforcement learning is optional.}
+\label{fig:training}
+\end{figure}
+
+\section{ChartLake: Benchmark Design}
+
+\chartlake{} will evaluate retrieval from a pooled corpus rather than from a preselected dashboard. The planned public release contains approximately 50,000--150,000 charts with source identifiers removed. Splits will be held out by source domain, with the aim of separating training and test sources in both topic and rendering characteristics.
+
+The benchmark will have two tracks. The \emph{synthetic-grounded} track will contain rendered charts with full provenance and executable reference programs. Its questions will therefore support machine-verifiable answers without requiring a judge model. The \emph{real-harvested} track will draw from arXiv figures, Our World in Data, Pew, statistical agencies, and annual reports, with approximately 1,000--2,000 questions written and verified by human annotators. This track will assess how well provenance-trained models transfer to naturally occurring figures.
+
+Questions will cover cross-chart comparison, differences or ratios at aligned points, trend correlation, and bridge-dependent reasoning, alongside single-chart controls. Each question is intended to include a reference chart set, alignment keys, reasoning program, and answer. A dedicated counterfactual challenge suite will place variants of reference charts in the candidate corpus for a subset of questions. This suite will test whether a retriever distinguishes compatible evidence from near-duplicate charts that violate the required alignment.
+
+\section{Evaluation Plan}
+
+\subsection{Retrieval Quality, Answer Quality, and Efficiency}
+
+Set precision, set F1, and perfect recall will provide continuity with the evaluation described for CORE-T. Two additional measures will assess the structural requirements of the task. \emph{Composable Recall@$k$} will require that all reference charts are retrieved and that the predicted edges connect them through the required alignments. \emph{Alignment-F1} will compare predicted alignment keys with the reference keys. These measures are intended to distinguish retrieving the necessary objects from correctly relating them.
+
+Downstream answer accuracy will be evaluated with two frozen readers: a smaller model of approximately three to four billion parameters and a frontier model. This comparison will test whether evidence quality has different effects on readers with different reasoning capabilities. Efficiency measurements will include offline encoding cost, per-query latency, and token use, with agentic retrieval serving as an important computational comparison.
+
+\subsection{Baselines}
+
+The baseline suite will include single-vector SigLIP/CLIP retrieval and ChartFinder; late-interaction ColPali/ColQwen retrieval; caption generation followed by text retrieval; frontier-LLM listwise reranking over the top-$K$ candidates; and an agentic vision--language model equipped with a chart-search tool. Together, these comparisons will separate improvements due to representation quality, expensive reranking, and evidence-set modeling.
+
+The most important structural baseline is \emph{derender-then-join}: use DePlot or UniChart to extract tables from charts, then apply CORE-T or REaR to the extracted tables~\cite{deplot,coret,rear}. This baseline tests whether the proposed task is adequately addressed by reducing it to structured retrieval. The working hypothesis is that extraction-based methods will be competitive on clean synthetic charts and less reliable on visually dense real charts, consistent with the extraction difficulties discussed above. This remains an empirical question. Should the extraction-based baseline be stronger overall, that result will be reported directly; it may also motivate using the baseline as a distillation teacher for \chord{}.
+
+\subsection{Research Questions and Ablations}
+
+The experiments will address five research questions. RQ1 asks how strongly relevance-based retrieval diverges from composability-aware retrieval. The working hypothesis is that introducing counterfactual variants will reduce Composable Recall by more than 20 points for relevance-only retrievers while leaving ordinary recall comparatively stable. The size of this effect remains to be established experimentally. RQ2 concerns transfer of provenance supervision to real charts, evaluated both zero-shot and after adaptation. RQ3 asks whether set-level training improves on pairwise-only learning. RQ4 examines the additional value of execution-grounded reward, particularly for bridge recovery. RQ5 compares answer accuracy per unit of compute against agentic baselines.
+
+Ablations will remove the counterfactual variants, the auxiliary facet objective, the set-level stage, and the restoration pass in turn. Caption-only and image-only variants will further examine dependence on the input modality. Each ablation is associated with a specific design claim: sensitivity to alignment facets, interpretability of the virtual schema, benefits of joint evidence selection, recovery of omitted evidence, or resistance to textual shortcuts.
+
+\section{Feasibility, Risks, and Schedule}
+
+\subsection{Computational Plan}
+
+The initial retriever is planned around a two- to three-billion-parameter vision--language backbone in the ColQwen class, adapted with LoRA on an RTX 5090. The computational plan allocates two DGX Spark systems, each with a stated 128 GB of unified memory, to larger seven- to eight-billion-parameter experiments, bulk corpus encoding, and the optional reinforcement-learning stage with a frozen seven-billion-parameter reader. These are planning assumptions rather than measured memory or throughput results.
+
+The estimated image-storage requirement is approximately 200--500 GB, with data construction organized for parallel execution. Rendering is intended to use CPU resources, while question verbalization requires the LLM component described in the data pipeline. The intended experimental scope does not assume access to a large compute cluster; actual feasibility will need to be established for the selected model, input resolution, and training configuration.
+
+\subsection{Risks and Mitigations}
+
+The principal risks concern transfer, ambiguity in composability, competition from extraction-based methods, contamination, and the interpretability of the learned slots. Table~\ref{tab:risks} summarizes the mitigation plan. In particular, success should not be defined as outperforming derender-then-join under every condition. A careful comparison of the conditions under which each approach works is itself part of the proposed investigation.
+
+\begin{table}[tbp]
+\centering
+\smalltable
+\caption{Principal risks and planned responses.}
+\label{tab:risks}
+\begin{tabularx}{\linewidth}{@{}p{.23\linewidth}YY@{}}
+\toprule
+Risk & Consequence & Planned response \\
+\midrule
+Synthetic-to-real gap & Rendered-chart performance may not transfer & Randomize style, apply caption dropout, and report zero-shot and adapted results separately \\
+Ambiguous compatibility & Convertible units and partial temporal overlap may yield uncertain labels & Use operation-typed definitions, measure annotator agreement, and retain ambiguity labels \\
+Stronger extraction baseline & Derendering followed by table retrieval may outperform direct visual compatibility & Report the comparison directly and consider extraction-based supervision for distillation \\
+Benchmark contamination & Public source tables may overlap model training data & Hold out source domains and target real-chart material beyond relevant training cutoffs \\
+Entangled facet slots & Learned slots may not represent their intended facets & Monitor auxiliary predictions and report linear-probe diagnostics \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Eight-Month Schedule}
+
+The planned research period extends from October 2026 through May 2027. The first dependency is completion of the provenance-preserving renderer and the composability taxonomy, with a November gate before Stages A--C begin. Figure~\ref{fig:timeline} records this planning horizon and dependency. The individual dates of the subsequent training, evaluation, and reporting phases remain to be finalized.
+
+\begin{figure}[tbp]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[font=\sffamily\fontsize{9}{11}\selectfont\bfseries,text=ChordInk,anchor=west] at (0,.58) {PLANNING HORIZON: OCTOBER 2026--MAY 2027};
+  \foreach \x/\m in {1/Oct,3/Nov,5/Dec,7/Jan,9/Feb,11/Mar,13/Apr,15/May}{
+    \draw[draw=ChordInk!40,fill=ChordLight] (\x-1,.02) rectangle (\x+1,-.65);
+    \node[font=\sffamily\fontsize{9}{11}\selectfont] at (\x,-.31) {\m};
+  }
+  \node[chordlabel,anchor=west] at (.1,-.99) {2026};
+  \node[chordlabel,anchor=west] at (6.1,-.99) {2027};
+  \draw[draw=ChordTeal,fill=ChordSoft,rounded corners=2pt] (.06,-1.43) rectangle (3.88,-3.09);
+  \node[font=\sffamily\fontsize{9}{11}\selectfont,align=center,text width=3.6cm] at (1.97,-2.26)
+    {\textbf{Foundations}\\Renderer + records\\Facet taxonomy};
+  \draw[ChordTeal,line width=1pt] (4.03,-.70) -- (4.03,-3.65);
+  \node[font=\sffamily\fontsize{8}{9.5}\selectfont\bfseries,text=ChordTeal,anchor=north,align=center] at (4.03,-3.78)
+    {November gate\\foundations finalized};
+  \draw[draw=ChordGray,dashed,fill=white,rounded corners=2pt] (4.45,-1.43) rectangle (15.96,-3.09);
+  \node[font=\sffamily\fontsize{9}{11}\selectfont,align=center,text width=10.7cm] at (10.20,-2.26)
+    {\textbf{Subsequent work; individual dates not specified}\\
+     Stage A $\longrightarrow$ Stage B $\longrightarrow$ optional Stage C\\
+     Benchmark construction, evaluation, and research reporting};
+  \draw[chordarrow,draw=ChordTeal] (3.88,-2.26) -- (4.45,-2.26);
+\end{tikzpicture}
+}
+\caption{Planning horizon and the stated November dependency gate. Individual dates and durations for the post-gate phases remain open.}
+\label{fig:timeline}
+\end{figure}
+
+\section{Expected Contributions and Dissemination}
+
+The project is intended to make four connected contributions. The first is a task formulation for composable multi-chart retrieval, including an operation-typed definition of compatibility and an explicit alignment output. The second is \chartlake{}, combining executable synthetic examples with human-verified real-chart evaluation. The third is a provenance-supervised training strategy that uses controlled rendering to obtain labels for inter-chart relations and to generate counterfactual negatives. The fourth is the \chord{} retriever and an empirical analysis of the gap between relevance, composability, and answerability in visual retrieval.
+
+The broader methodological hypothesis is that retaining structure during rendering may support similar forms of supervision for other visual artifacts, including maps, infographics, and interface screenshots. These extensions are not part of the core evaluation proposed here. The immediate goal is to determine whether learned inter-chart compatibility improves retrieval beyond strong visual, textual, agentic, and extraction-based alternatives.
+
+Potential venues for the combined method and benchmark include ACL, EMNLP, NAACL, and SIGIR; a benchmark-centered contribution may also be suitable for the NeurIPS Datasets and Benchmarks track. The final positioning should follow the evidence: either an effective learned chart-set retriever, a benchmark that exposes a previously undermeasured failure mode, or a systematic account of when visually inferred compatibility is preferable to explicit table extraction.
+
+\FloatBarrier
+\section*{Reference Provenance}
+\addcontentsline{toc}{section}{Reference Provenance}
+\noindent The references below reproduce the work names and identifiers supplied in the original proposal. They have not been independently verified for this editorial revision. Full bibliographic metadata was not provided for EnrichIndex, SAGE, CORE-T, or REaR, and the NAACL 2024 chart-retrieval entry points to an author page rather than an article record. These entries should be completed from the primary sources before submission. 
+
+\begin{thebibliography}{99}
+\small
+\setlength{\bibsep}{6pt plus 1pt minus 1pt}
+\bibitem{enrichindex}
+Chen, Wolfson, Cafarella, and Roth.
+\emph{EnrichIndex}.
+Full bibliographic metadata not supplied.
+\bibitem{sage}
+Titiya, Khoja, Wolfson, Gupta, and Roth.
+\emph{SAGE}.
+Full bibliographic metadata not supplied.
+\bibitem{coret}
+Soliman, Gupta, Roth, and Gurevych.
+\emph{CORE-T}.
+Full bibliographic metadata not supplied.
+\bibitem{rear}
+Agarwal, Singhal, Chen, Roy Choudhury, Roth, and Gupta.
+\emph{REaR}.
+Full bibliographic metadata not supplied.
+\bibitem{multichartqa}
+\emph{MultiChartQA}.
+arXiv:2410.14179.
+\url{https://arxiv.org/abs/2410.14179}.
+\bibitem{polychartqa}
+\emph{PolyChartQA}.
+arXiv:2604.21344.
+\url{https://arxiv.org/abs/2604.21344}.
+\bibitem{multichartqar}
+\emph{MultiChartQA-R}.
+OpenReview record.
+\url{https://openreview.net/forum?id=ibnb8sDM24}.
+\bibitem{chartqapro}
+\emph{ChartQAPro}.
+arXiv:2504.05506. The source proposal links to version 2.
+\url{https://arxiv.org/abs/2504.05506}.
+\bibitem{chartfinder}
+\emph{ChartFinder and CRBench}.
+arXiv:2505.10043.
+\url{https://arxiv.org/abs/2505.10043}.
+\bibitem{multimodalchartretrieval}
+\emph{Multimodal Chart Retrieval}.
+Described as a NAACL 2024 study in the source proposal. The supplied link is an author page; the article-level reference remains unresolved.
+\url{https://aclanthology.org/people/averi-nowak/unverified/}.
+\bibitem{chartmrag}
+\emph{Chart-MRAG Bench}.
+arXiv:2502.14864.
+\url{https://arxiv.org/abs/2502.14864}.
+\bibitem{colpali}
+\emph{ColPali and ViDoRe}.
+arXiv:2407.01449. The source proposal links to version 5.
+\url{https://arxiv.org/abs/2407.01449}.
+\bibitem{m3docrag}
+\emph{M3DocRAG}.
+arXiv:2411.04952.
+\url{https://arxiv.org/abs/2411.04952}.
+\bibitem{visdom}
+\emph{VisDoM}.
+arXiv:2412.10704.
+\url{https://arxiv.org/abs/2412.10704}.
+\bibitem{mmragsurvey}
+\emph{Multimodal RAG Survey for Document}.
+Repository described in the source proposal as accompanying an ACL 2026 survey.
+\url{https://github.com/SensenGao/Multimodal-RAG-Survey-For-Document}.
+\bibitem{wikimixqa}
+\emph{WikiMixQA}.
+arXiv:2506.15594.
+\url{https://arxiv.org/abs/2506.15594}.
+\bibitem{chart2vec}
+\emph{Chart2Vec}.
+arXiv:2306.08304.
+\url{https://arxiv.org/abs/2306.08304}.
+\bibitem{deplot}
+\emph{DePlot}.
+Model documentation.
+\url{https://huggingface.co/google/deplot/blob/87a2cc6dcd5335d4fc9c357e93a271fa54792ba4/README.md}.
+\bibitem{datatile}
+\emph{DataTile: Join charts built from different databases}.
+Product documentation.
+\url{https://support.datatile.eu/dkb/join-charts-built-from-different-databases}.
+\end{thebibliography}
+\end{document}

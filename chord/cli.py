@@ -1,0 +1,599 @@
+"""Command-line entry point: ``python -m chord.cli <command> --data-root /node/scratch/path ...``
+
+Every command that touches bulk storage requires ``--data-root`` (or ``CHORD_DATA_ROOT``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections import Counter
+
+from chord.storage import ENV_VAR, REPO_ROOT, StorageError, open_data_root
+
+# Small, shared, git-tracked: every member's jobs in one place.
+DEFAULT_LEDGER = str(REPO_ROOT / "ledger" / "allocations.jsonl")
+
+
+def _add_storage(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--data-root", default=None,
+                   help=f"absolute bulk-storage root on this node (or set {ENV_VAR})")
+    p.add_argument("--no-link", action="store_true",
+                   help="do not create/refresh the repo symlinks data/, runs/, cache/")
+
+
+def _open(args):
+    return open_data_root(args.data_root, link=not args.no_link)
+
+
+def cmd_storage(args) -> int:
+    from chord.storage import DataRoot, link_repo, resolve_data_root
+
+    dr = DataRoot(resolve_data_root(args.data_root))
+    dr.ensure_layout()
+    print(f"data root: {dr.root}")
+    if not args.no_link:
+        for line in link_repo(dr):
+            print(line)
+    return 0
+
+
+def cmd_smoke(args) -> int:
+    if not args.offline:
+        print("smoke currently supports only --offline (no downloads are attempted)",
+              file=sys.stderr)
+        return 2
+    dr = _open(args)  # before importing matplotlib, so MPLCONFIGDIR points into the data root
+    from chord.smoke import run_smoke
+
+    report = run_smoke(dr, args.output_dir, seed=args.seed, n_families=args.n_families, k=args.k,
+                       overwrite=args.overwrite, owner=args.owner)
+    for c in report["checks"]:
+        print(f"[{'PASS' if c['passed'] else 'FAIL'}] {c['name']}")
+    for name, s in report["summaries"].items():
+        m = s["metrics"]["strict_composable_success"]
+        t = s["metrics"]["twin_confusion"]["mean"]
+        twin = "n/a" if t is None else f"{t:.3f}"
+        print(f"{name:40s} strict_success={m['mean']:.3f} (n={m['n']})  twin_confusion={twin}")
+    print(f"report: {dr.path(args.output_dir) / 'report.md'}")
+    return 0 if report["all_checks_passed"] else 1
+
+
+def _charts_in(template, max_twins: int | None) -> int:
+    return 2 + sum(len(v) if max_twins is None else min(len(v), max_twins)
+                   for v in template.twin_plan.values())
+
+
+def _families_within(sizes: list[int], limit: int) -> int:
+    total, fit = 0, 0
+    for s in sizes:
+        if total + s > limit:
+            break
+        total, fit = total + s, fit + 1
+    return max(1, fit)
+
+
+def cmd_render(args) -> int:
+    dr = _open(args)
+    from chord.config import load_config
+    from chord.data.build import BuildConfig, build_or_reuse
+
+    cfg = load_config(args.config)
+    source_name = cfg.get("source", "fixture")
+    n_ent = int(cfg.get("n_entities", 3))
+    n_fam = int(cfg.get("n_families", 3))
+    max_twins = cfg.get("max_twins_per_chart")
+    years = tuple(cfg.get("years", (2016, 2020)))
+    seed = int(cfg.get("seed", args.seed))
+    make_families, source = None, None
+    if source_name == "fixture":
+        from chord.data.fixture import FICTIONAL_ENTITIES, TEMPLATE_ORDER, TEMPLATES
+
+        if args.limit is not None:
+            sizes = [_charts_in(TEMPLATES[TEMPLATE_ORDER[k % len(TEMPLATE_ORDER)]], max_twins)
+                     for k in range(len(FICTIONAL_ENTITIES) // n_ent)]
+            n_fam = _families_within(sizes, args.limit)
+    elif source_name == "world_bank":
+        from chord.data.worldbank import WDI_LIFE_EXPECTANCY, load_snapshot, wdi_families
+
+        if args.limit is not None:
+            n_fam = min(n_fam, max(1, args.limit // _charts_in(WDI_LIFE_EXPECTANCY, max_twins)))
+        table, source = load_snapshot(dr.data / "raw" / "world_bank", cfg["snapshot"])
+        families = wdi_families(table, n_ent, n_fam, years, seed, cfg.get("indicator_families"))
+        per = Counter(f.family_id.rsplit("_g", 1)[0] for f in families)
+        n_fam = len(families)
+        print(f"world_bank snapshot {cfg['snapshot']}: {n_fam} country groups of {n_ent} {dict(per)}")
+        make_families = lambda: families  # noqa: E731
+    elif source_name == "multi":
+        from chord.data.owid import load_owid_snapshot, owid_families
+        from chord.data.worldbank import load_snapshot, wdi_families
+
+        snaps = cfg["snapshots"]
+        families, parts = [], []
+        if "world_bank" in snaps:
+            t, s = load_snapshot(dr.data / "raw" / "world_bank", snaps["world_bank"])
+            families += wdi_families(t, n_ent, n_fam, years, seed, cfg.get("indicator_families"))
+            parts.append(s)
+        if "owid" in snaps:
+            t, s = load_owid_snapshot(dr.data / "raw" / "owid", snaps["owid"])
+            families += owid_families(t, n_ent, n_fam, years, seed, cfg.get("owid_charts"))
+            parts.append(s)
+        source = {"source": "multi", "snapshot": "+".join(f"{k}:{v}" for k, v in sorted(snaps.items())),
+                  "components": parts}
+        n_fam = len(families)
+        per = Counter(f.family_id.rsplit("_g", 1)[0] for f in families)
+        print(f"multi-source: {n_fam} country groups of {n_ent} {dict(per)}")
+        make_families = lambda: families  # noqa: E731
+    else:
+        print(f"unknown source {source_name!r}", file=sys.stderr)
+        return 2
+    bc = BuildConfig(n_families=n_fam, n_entities=n_ent, years=years, seed=seed,
+                     max_twins_per_chart=max_twins,
+                     themes=list(cfg.get("themes", BuildConfig().themes)),
+                     holdout_themes=list(cfg.get("holdout_themes", BuildConfig().holdout_themes)),
+                     holdout_family=cfg.get("holdout_family"),
+                     style_holdout_split=cfg.get("style_holdout_split"))
+    if cfg.get("bridge") and make_families is not None:
+        from dataclasses import replace
+
+        from chord.data.twins import bridge_template
+
+        bridged = [replace(f, template=bridge_template(f.template)) for f in make_families()]
+        make_families = lambda: bridged  # noqa: E731
+    name = args.dataset_name or cfg["dataset_name"]
+    summary = build_or_reuse(dr, f"data/datasets/{name}", bc, overwrite=args.overwrite,
+                             make_families=make_families, source=source)
+    if summary.get("reused"):
+        print(f"{summary['dataset_rel']} already built with this config and builder; hashes verified")
+    print(json.dumps({k: summary[k] for k in ("dataset_rel", "dataset_hash", "n_charts",
+                                              "n_questions", "n_rejected", "charts_by_split",
+                                              "questions_by_operation",
+                                              "pair_labels_by_kind_status")}, indent=2))
+    return 0
+
+
+def cmd_fetch_wdi(args) -> int:
+    dr = _open(args)
+    from chord.data.worldbank import fetch_snapshot, load_snapshot
+
+    raw = dr.data / "raw" / "world_bank"
+    record = fetch_snapshot(raw, args.snapshot, years=(args.start, args.end), offline=args.offline)
+    table, source = load_snapshot(raw, args.snapshot)
+    print(f"snapshot {raw / args.snapshot}: {len(record['files'])} files, "
+          f"completed {record['completed_utc']}")
+    print(json.dumps({"rows": len(table), "entity_types_in_metadata": source["entity_types"],
+                      "countries_with_rows": int(table.loc[table.entity_type == "country",
+                                                           "entity_id"].nunique()),
+                      "dropped": source["dropped"], "indicator_names": source["indicator_names"],
+                      "source_version": source["source_version"],
+                      "license": source["license"]["name"]}, indent=2))
+    return 0
+
+
+def cmd_encode(args) -> int:
+    dr = _open(args)  # before importing transformers, so HF_HOME points into the data root
+    from chord.jobs import run_encode
+
+    return run_encode(dr, args.dataset, args.output_dir, args.owner, ledger_path=args.ledger,
+                      model_id=args.model_id, revision=args.revision, device=args.device,
+                      dtype=args.dtype, batch_size=args.batch_size, shard_size=args.shard_size,
+                      max_shards=args.max_shards, offline=args.offline,
+                      planned_hours=args.planned_hours, dry_run=args.dry_run)
+
+
+def cmd_evaluate(args) -> int:
+    dr = _open(args)
+    from chord.jobs import run_evaluate
+
+    return run_evaluate(dr, args.dataset, args.output_dir, args.retriever, index_rel=args.index,
+                        splits=args.splits, k=args.k, seed=args.seed, owner=args.owner,
+                        overwrite=args.overwrite, pair_models=args.pair_model, ocr_rel=args.ocr,
+                        twin_density=args.twin_density)
+
+
+def cmd_encode_ocr_text(args) -> int:
+    dr = _open(args)
+    from chord.data.build import load_dataset
+    from chord.io import read_json
+    from chord.retrieval.embed import encode_chart_texts
+    from chord.retrieval.ocr_optional import load_ocr
+    from chord.retrieval.siglip2 import SigLIP2Encoder
+
+    ds = load_dataset(dr, args.dataset)
+    corpus = ds.store.public_corpus()
+    texts = load_ocr(dr, args.ocr, corpus)
+    info = read_json(dr.path(args.index) / "index_manifest.json")
+    enc = SigLIP2Encoder(info["model_id"], info["revision"], offline=args.offline)
+    ocr_m = read_json(dr.path(args.ocr) / "ocr_manifest.json")
+    rec = encode_chart_texts(dr, args.index, corpus.ids(), texts, enc,
+                             {"ocr_run": args.ocr, "ocr_sha256": ocr_m["ocr_sha256"],
+                              "ocr_model": ocr_m["model_id"], "ocr_revision": ocr_m["revision"]})
+    print(json.dumps(rec, indent=2))
+    return 0
+
+
+def cmd_reader_qa(args) -> int:
+    dr = _open(args)
+    from chord.jobs import run_reader_qa
+
+    return run_reader_qa(dr, args.dataset, args.eval_dir, args.output_dir, args.owner,
+                         methods=args.method, split=args.split, batch_size=args.batch_size,
+                         max_questions=args.max_questions, model_id=args.model_id)
+
+
+def cmd_ocr(args) -> int:
+    dr = _open(args)
+    from chord.jobs import run_ocr
+
+    kind = getattr(args, "kind", "vlm")
+    model = args.model_id if kind == "vlm" else "google/deplot"
+    return run_ocr(dr, args.dataset, args.output_dir, args.owner, model_id=model,
+                   batch_size=args.batch_size, shard_size=args.shard_size,
+                   max_shards=args.max_shards, offline=args.offline, kind=kind)
+
+
+def cmd_finetune_pair(args) -> int:
+    dr = _open(args)
+    from chord.compatibility.finetune import FinetuneConfig
+    from chord.jobs import run_finetune_pair
+
+    cfg = FinetuneConfig(n_layers=args.n_layers, max_epochs=args.max_epochs, seed=args.seed,
+                         lr_encoder=args.lr_encoder)
+    return run_finetune_pair(dr, args.dataset, args.index, args.output_dir, args.owner, cfg)
+
+
+def cmd_train_set(args) -> int:
+    dr = _open(args)
+    from chord.compatibility.set_model import SetTrainConfig
+    from chord.jobs import run_train_set
+
+    cfg = SetTrainConfig(seed=args.seed, use_ocr_text=args.use_ocr_text, max_epochs=args.max_epochs,
+                         lr=args.lr, patience=args.patience, grad_clip=args.grad_clip)
+    return run_train_set(dr, args.dataset, args.index, args.output_dir, args.owner, cfg,
+                         device=args.device)
+
+
+def cmd_evaluate_sets(args) -> int:
+    dr = _open(args)
+    from chord.jobs import run_evaluate_sets
+
+    expand = tuple(int(x) for x in args.expand.split("x")) if args.expand else None
+    return run_evaluate_sets(dr, args.dataset, args.output_dir, ocr_rel=args.ocr,
+                             set_models=args.set_model or [], pair_model=args.pair_model,
+                             splits=args.splits, k=args.k, seed=args.seed, owner=args.owner,
+                             expand=expand, expand_index_rel=args.expand_index)
+
+
+def cmd_table_qa(args) -> int:
+    dr = _open(args)
+    from chord.jobs import run_table_qa
+
+    return run_table_qa(dr, args.dataset, args.eval_dir, args.output_dir, args.owner,
+                        methods=args.method, derender_rel=args.derender, ocr_rel=args.ocr,
+                        split=args.split)
+
+
+def cmd_train_pair(args) -> int:
+    dr = _open(args)
+    from chord.compatibility.train import TrainConfig
+    from chord.jobs import run_train_pair
+
+    cfg = TrainConfig(hidden=args.hidden, dropout=args.dropout, lr=args.lr,
+                      weight_decay=args.weight_decay, batch_size=args.batch_size,
+                      max_epochs=args.max_epochs, patience=args.patience, seed=args.seed,
+                      exclude_invalid_twins=args.exclude_invalid_twins,
+                      exclude_twin_negatives=args.exclude_twin_negatives,
+                      use_ocr_text=args.use_ocr_text)
+    return run_train_pair(dr, args.dataset, args.index, args.output_dir, args.owner, cfg,
+                          ledger_path=args.ledger, planned_hours=args.planned_hours,
+                          device=args.device, dry_run=args.dry_run, max_steps=args.max_steps)
+
+
+def cmd_diagnose_encoder(args) -> int:
+    dr = _open(args)
+    from chord.data.build import load_dataset
+    from chord.io import read_json, write_json
+    from chord.retrieval.diagnostics import run_diagnostics
+    from chord.retrieval.siglip2 import SigLIP2Encoder
+
+    ds = load_dataset(dr, args.dataset)
+    info = read_json(dr.path(args.index) / "index_manifest.json")
+    enc = SigLIP2Encoder(info["model_id"], info["revision"], offline=args.offline)
+    report = run_diagnostics(dr, ds, args.index, enc)
+    write_json(dr.path(args.output_dir) / "diagnostics.json", report)
+    print(json.dumps(report, indent=2, default=str))
+    return 0
+
+
+def cmd_fetch_owid(args) -> int:
+    dr = _open(args)
+    from chord.data.owid import fetch_owid_snapshot, load_owid_snapshot
+
+    raw = dr.data / "raw" / "owid"
+    record = fetch_owid_snapshot(raw, args.snapshot, offline=args.offline)
+    table, source = load_owid_snapshot(raw, args.snapshot)
+    countries = table[table["entity_type"] == "country"]
+    print(json.dumps({"files": len(record["files"]), "rows": len(table),
+                      "countries_by_measure": countries.groupby("measure_id")["entity_id"].nunique().to_dict(),
+                      "citations": source["citations"], "license": source["license"]["name"]},
+                     indent=2, default=str))
+    return 0
+
+
+def cmd_verify_dataset(args) -> int:
+    from chord.data.build import verify_dataset
+
+    dr = _open(args)
+    m = verify_dataset(dr, args.dataset)
+    print(f"OK {args.dataset} dataset_hash={m['dataset_hash']} files={len(m['files'])}")
+    return 0
+
+
+def cmd_budget(args) -> int:
+    from chord.cluster.budget import BudgetLedger, JobRecord, Renewal
+
+    ledger = BudgetLedger.load(args.ledger)
+    if args.action == "report":
+        print(json.dumps(ledger.report(), indent=2))
+        return 0
+    if args.action == "check":
+        d = ledger.check(args.owner, args.hours)
+        print(json.dumps(d.__dict__, indent=2))
+        return 0 if d.allowed else 1
+    if args.action == "record":
+        d = ledger.record(JobRecord(args.job_id, args.owner, args.hours, status=args.status,
+                                    note=args.note or ""))
+        ledger.save(args.ledger)
+        print(json.dumps(d.__dict__, indent=2))
+        return 0
+    if args.action == "renew":
+        ledger.renew(Renewal(args.owner, args.hours, args.verified_by, args.evidence))
+        ledger.save(args.ledger)
+        print(json.dumps(ledger.report()[args.owner], indent=2))
+        return 0
+    return 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="chord")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("storage", help="initialize the data root layout and repo symlinks")
+    _add_storage(s)
+    s.set_defaults(fn=cmd_storage)
+
+    s = sub.add_parser("smoke", help="offline end-to-end fixture run")
+    _add_storage(s)
+    s.add_argument("--offline", action="store_true")
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--output-dir", default="runs/fixture", help="data-root-relative")
+    s.add_argument("--n-families", type=int, default=3)
+    s.add_argument("--k", type=int, default=20, help="candidate pool size for selection")
+    s.add_argument("--owner", default="local")
+    s.add_argument("--overwrite", action="store_true", help="fixtures only: rebuild in place")
+    s.set_defaults(fn=cmd_smoke)
+
+    s = sub.add_parser("render", help="build+render a dataset version from a data config")
+    _add_storage(s)
+    s.add_argument("--config", required=True)
+    s.add_argument("--limit", type=int, default=None, help="upper bound on number of charts")
+    s.add_argument("--dataset-name", default=None)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--overwrite", action="store_true")
+    s.set_defaults(fn=cmd_render)
+
+    s = sub.add_parser("fetch-wdi", help="download (once) a pinned World Bank WDI snapshot")
+    _add_storage(s)
+    s.add_argument("--snapshot", required=True, help="snapshot name, e.g. wdi_2026-10-22")
+    s.add_argument("--start", type=int, default=2000)
+    s.add_argument("--end", type=int, default=2023)
+    s.add_argument("--offline", action="store_true", help="only verify/parse an existing snapshot")
+    s.set_defaults(fn=cmd_fetch_wdi)
+
+    s = sub.add_parser("encode", help="frozen SigLIP2 chart + query embeddings (resumable shards)")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True, help="data-root-relative dataset dir")
+    s.add_argument("--output-dir", required=True, help="data-root-relative run dir; reuse it to resume")
+    s.add_argument("--owner", required=True, help="authorized account owner running this job")
+    s.add_argument("--model-id", default="google/siglip2-base-patch16-256")
+    s.add_argument("--revision", default="main", help="pin a commit hash for exact reproduction")
+    s.add_argument("--device", default="auto")
+    s.add_argument("--dtype", default="float16", choices=["float16", "bfloat16", "float32"])
+    s.add_argument("--batch-size", type=int, default=64)
+    s.add_argument("--shard-size", type=int, default=512)
+    s.add_argument("--max-shards", type=int, default=None, help="stop after N shards (profiling)")
+    s.add_argument("--planned-hours", type=float, default=1.0, help="for the budget check")
+    s.add_argument("--ledger", default=DEFAULT_LEDGER)
+    s.add_argument("--offline", action="store_true", help="use only the cached model")
+    s.add_argument("--dry-run", action="store_true", help="print the plan; load nothing")
+    s.set_defaults(fn=cmd_encode)
+
+    s = sub.add_parser("evaluate", help="all selection methods on one dataset, per split")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--retriever", choices=["bm25", "bm25_ocr", "siglip2", "random"], required=True)
+    s.add_argument("--index", default=None, help="encode run dir (for --retriever siglip2)")
+    s.add_argument("--ocr", default=None, help="ocr run dir (for --retriever bm25_ocr)")
+    s.add_argument("--twin-density", type=float, default=1.0,
+                   help="fraction of counterfactual charts kept in the corpus (adversarial load)")
+    s.add_argument("--splits", nargs="+", default=["dev", "test"])
+    s.add_argument("--k", type=int, default=20)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--owner", default="local")
+    s.add_argument("--overwrite", action="store_true")
+    s.add_argument("--pair-model", action="append", default=None,
+                   help="train-pair run dir; repeatable. Selector beta is tuned on dev only")
+    s.set_defaults(fn=cmd_evaluate)
+
+    s = sub.add_parser("ocr", help="transcribe visible chart text from pixels with a frozen VLM")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--model-id", default="Qwen/Qwen2.5-VL-3B-Instruct")
+    s.add_argument("--batch-size", type=int, default=8)
+    s.add_argument("--shard-size", type=int, default=32)
+    s.add_argument("--max-shards", type=int, default=None)
+    s.add_argument("--offline", action="store_true")
+    s.set_defaults(fn=cmd_ocr)
+
+    s = sub.add_parser("reader-qa", help="frozen VLM answers from each method's selected charts")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--eval-dir", required=True, help="evaluate run dir holding <split>/selections/")
+    s.add_argument("--method", action="append", required=True, help="selection name; repeatable")
+    s.add_argument("--split", default="test")
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--batch-size", type=int, default=8)
+    s.add_argument("--max-questions", type=int, default=None)
+    s.add_argument("--model-id", default="Qwen/Qwen2.5-VL-3B-Instruct")
+    s.set_defaults(fn=cmd_reader_qa)
+
+    s = sub.add_parser("derender", help="DePlot chart-to-table from pixels (cached, resumable)")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--batch-size", type=int, default=16)
+    s.add_argument("--shard-size", type=int, default=64)
+    s.add_argument("--max-shards", type=int, default=None)
+    s.add_argument("--offline", action="store_true")
+    s.set_defaults(fn=cmd_ocr, kind="deplot", model_id="google/deplot")
+
+    s = sub.add_parser("finetune-pair", help="Stage A: partially fine-tune SigLIP2 with the pair head")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--index", required=True, help="frozen base encode run")
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--n-layers", type=int, default=4)
+    s.add_argument("--max-epochs", type=int, default=4)
+    s.add_argument("--lr-encoder", type=float, default=1e-5)
+    s.add_argument("--seed", type=int, default=42)
+    s.set_defaults(fn=cmd_finetune_pair)
+
+    s = sub.add_parser("train-set", help="Stage B set-validity model (oracle-labelled subsets)")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--index", required=True)
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--max-epochs", type=int, default=40)
+    s.add_argument("--lr", type=float, default=5e-4)
+    s.add_argument("--patience", type=int, default=6)
+    s.add_argument("--grad-clip", type=float, default=0.0)
+    s.add_argument("--use-ocr-text", action="store_true")
+    s.add_argument("--device", default="auto")
+    s.set_defaults(fn=cmd_train_set)
+
+    s = sub.add_parser("evaluate-sets", help="Stage B: adaptive-size (2-3) evidence-set selection")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--ocr", required=True)
+    s.add_argument("--set-model", action="append")
+    s.add_argument("--pair-model", default=None)
+    s.add_argument("--splits", nargs="+", default=["dev", "test"])
+    s.add_argument("--k", type=int, default=12)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--owner", default="local")
+    s.add_argument("--expand", default=None,
+                   help="SEEDSxPER, e.g. 5x2: add image-neighbours of the top SEEDS candidates")
+    s.add_argument("--expand-index", default=None, help="encode run used for neighbour search")
+    s.set_defaults(fn=cmd_evaluate_sets)
+
+    s = sub.add_parser("table-qa", help="derender-then-execute reader on each method's selections")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--eval-dir", required=True)
+    s.add_argument("--method", action="append", required=True)
+    s.add_argument("--derender", required=True, help="derender run dir")
+    s.add_argument("--ocr", required=True, help="ocr run dir (role/unit cues from pixels)")
+    s.add_argument("--split", default="test")
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.set_defaults(fn=cmd_table_qa)
+
+    s = sub.add_parser("encode-ocr-text", help="embed OCR transcripts with an encode run's text tower")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--index", required=True, help="encode run dir (output goes next to it)")
+    s.add_argument("--ocr", required=True, help="ocr run dir")
+    s.add_argument("--offline", action="store_true")
+    s.set_defaults(fn=cmd_encode_ocr_text)
+
+    s = sub.add_parser("train-pair", help="train the operation-conditioned pair model (resumable)")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--index", required=True, help="encode run dir with chart + query embeddings")
+    s.add_argument("--output-dir", required=True, help="run dir; re-run the same command to resume")
+    s.add_argument("--owner", required=True)
+    s.add_argument("--hidden", type=int, default=256)
+    s.add_argument("--dropout", type=float, default=0.1)
+    s.add_argument("--lr", type=float, default=1e-3)
+    s.add_argument("--weight-decay", type=float, default=1e-4)
+    s.add_argument("--batch-size", type=int, default=256)
+    s.add_argument("--max-epochs", type=int, default=60)
+    s.add_argument("--patience", type=int, default=8)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--exclude-invalid-twins", action="store_true",
+                   help="narrow ablation: drop invalid pairs of kind 'twin' only")
+    s.add_argument("--exclude-twin-negatives", action="store_true",
+                   help="ablation D: drop every invalid pair that contains a counterfactual chart")
+    s.add_argument("--use-ocr-text", action="store_true",
+                   help="add embeddings of OCR text (run encode-ocr-text on --index first)")
+    s.add_argument("--device", default="auto")
+    s.add_argument("--max-steps", type=int, default=None, help="stop early (resume tests)")
+    s.add_argument("--planned-hours", type=float, default=0.5)
+    s.add_argument("--ledger", default=DEFAULT_LEDGER)
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_train_pair)
+
+    s = sub.add_parser("diagnose-encoder", help="probe what a cached encoder can and cannot see")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--index", required=True, help="encode run dir")
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--offline", action="store_true")
+    s.set_defaults(fn=cmd_diagnose_encoder)
+
+    s = sub.add_parser("fetch-owid", help="download (once) a pinned Our World in Data snapshot")
+    _add_storage(s)
+    s.add_argument("--snapshot", required=True, help="snapshot name, e.g. owid_2026-10-23")
+    s.add_argument("--offline", action="store_true")
+    s.set_defaults(fn=cmd_fetch_owid)
+
+    s = sub.add_parser("verify-dataset", help="recheck every file hash of a dataset version")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True, help="data-root-relative dataset dir")
+    s.set_defaults(fn=cmd_verify_dataset)
+
+    s = sub.add_parser("budget", help="per-account 16 h allocation ledger (planning only)")
+    s.add_argument("action", choices=["report", "check", "record", "renew"])
+    s.add_argument("--ledger", default=DEFAULT_LEDGER)
+    s.add_argument("--owner")
+    s.add_argument("--hours", type=float)
+    s.add_argument("--job-id")
+    s.add_argument("--status", default="planned")
+    s.add_argument("--note")
+    s.add_argument("--verified-by", default="")
+    s.add_argument("--evidence", default="")
+    s.set_defaults(fn=cmd_budget)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.fn(args)
+    except StorageError as exc:
+        print(f"storage error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

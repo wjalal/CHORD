@@ -1,0 +1,14 @@
+# ChartLake-Lite on real World Bank WDI life expectancy (female / male / total).
+# Requires: python -m chord.cli fetch-wdi --snapshot wdi_2026-10-22 --data-root ...
+# Lineage groups are disjoint country groups within ONE indicator family: this is an entity
+# holdout, not a source-domain holdout. Do not report it as domain generalization.
+source: world_bank
+snapshot: wdi_2026-10-22
+dataset_name: chartlake_lite_wdi_v0
+seed: 42
+n_families: 40              # max country groups; ~9 charts each -> ~360 charts
+n_entities: 3
+years: [2016, 2020]
+max_twins_per_chart: null
+themes: [plain, grid, dark, mono]
+holdout_themes: [soft]

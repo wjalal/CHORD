@@ -1,0 +1,15 @@
+# ChartLake-Lite v1 on real World Bank WDI: three indicator families (life expectancy,
+# labor-force participation, unemployment), each female / male / total.
+# Requires: python -m chord.cli fetch-wdi --snapshot wdi_2026-10-23 --data-root ...
+# Split: lineage groups (country groups within a family) 70/15/15 - every family in every split.
+source: world_bank
+snapshot: wdi_2026-10-23
+dataset_name: chartlake_lite_wdi_v1
+indicator_families: [life_expectancy, labor_force, unemployment]
+seed: 42
+n_families: 40              # max country groups PER indicator family (~9 charts each)
+n_entities: 3
+years: [2016, 2020]
+max_twins_per_chart: null
+themes: [plain, grid, dark, mono]
+holdout_themes: [soft]

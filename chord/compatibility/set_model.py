@@ -1,0 +1,254 @@
+"""Stage B set-validity model: P(evidence set is valid | question, parsed op, chart pixels).
+
+Tokens = [question+operation] + one per chart (frozen pixel embedding, optionally with an embedding
+of OCR text from that chart's pixels); a small transformer encoder with no positional encoding
+(order-invariant over charts); the question token's output gives the logit. Pairwise models
+cannot express complementary coverage (two partial charts that only jointly cover the entities);
+attention over the whole set can.
+
+Labels come from the set-level oracle on the training split only: every 2- and 3-subset of each
+question's in-lineage corpus pool, plus sampled wrong-entity substitutions from other lineages in
+the same split.
+"""
+
+from __future__ import annotations
+
+import io
+import itertools
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from chord.compatibility.labels import OPS
+from chord.compatibility.train import best_threshold, fit_temperature, pair_metrics, sigmoid
+from chord.hashing import stable_hash
+from chord.io import atomic_write_bytes, read_jsonl, write_jsonl
+from chord.programs.oracle import validate_evidence_set
+from chord.programs.taxonomy import parse_operation
+from chord.retrieval.embed import CachedEmbeddingRetriever, text_key
+from chord.schemas import PublicQuestion
+from chord.seed import seed_everything
+
+MAX_SET = 3
+
+
+class SetTransformer(nn.Module):
+    def __init__(self, dim: int, text_dim: int = 0, d_model: int = 256, nhead: int = 4,
+                 layers: int = 2, dropout: float = 0.1, n_ops: int = len(OPS)):
+        super().__init__()
+        self.config = {"dim": dim, "text_dim": text_dim, "d_model": d_model, "nhead": nhead,
+                       "layers": layers, "dropout": dropout, "n_ops": n_ops}
+        self.text_dim = text_dim
+        self.inp = nn.Linear(dim + text_dim, d_model)
+        self.qproj = nn.Linear(dim, d_model)
+        self.op = nn.Embedding(n_ops, d_model)
+        layer = nn.TransformerEncoderLayer(d_model, nhead, 4 * d_model, dropout, batch_first=True)
+        self.enc = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
+        self.head = nn.Sequential(nn.Linear(d_model, d_model), nn.GELU(), nn.Linear(d_model, 1))
+
+    def forward(self, q, x, t, pad, op):
+        """q (B,d); x (B,n,d); t (B,n,dt); pad (B,n) True = padding; op (B,)."""
+        tok = self.inp(torch.cat([x, t], dim=-1) if self.text_dim else x)
+        cls = (self.qproj(q) + self.op(op)).unsqueeze(1)
+        mask = torch.cat([torch.zeros_like(pad[:, :1]), pad], dim=1)
+        h = self.enc(torch.cat([cls, tok], dim=1), src_key_padding_mask=mask)
+        return self.head(h[:, 0]).squeeze(-1)
+
+
+@dataclass
+class SetTrainConfig:
+    d_model: int = 256
+    layers: int = 2
+    dropout: float = 0.1
+    lr: float = 5e-4
+    weight_decay: float = 1e-4
+    batch_size: int = 256
+    max_epochs: int = 40
+    patience: int = 6
+    seed: int = 42
+    extra_negatives: int = 6
+    use_ocr_text: bool = False
+    grad_clip: float = 0.0   # 0 = off; v1 runs used 0
+
+
+def label_sets(ds, split: str, seed: int, extra_negatives: int = 6) -> list[dict]:
+    """Oracle labels for candidate sets of every question in ``split`` (training data)."""
+    store = ds.store
+    by_lineage, by_concept = {}, {}
+    for cid, c in store.charts.items():
+        if c.in_corpus and c.split == split:
+            by_lineage.setdefault(c.lineage_group, []).append(cid)
+            by_concept.setdefault(c.concept_id, []).append(cid)
+    out = []
+    for q in (q for q in ds.questions if q.split == split):
+        pool = sorted(by_lineage.get(q.lineage_group, []))
+        sets = [list(s) for size in range(2, MAX_SET + 1) for s in itertools.combinations(pool, size)]
+        kinds = ["within_lineage"] * len(sets)
+        rng = np.random.default_rng(int(stable_hash([seed, q.question_id, "setneg"], 8), 16))
+        for _ in range(extra_negatives):  # gold with one member swapped for another lineage's chart
+            g = list(q.gold_chart_ids)
+            k = int(rng.integers(len(g)))
+            others = [c for c in by_concept.get(store.chart(g[k]).concept_id, [])
+                      if store.chart(c).lineage_group != q.lineage_group]
+            if others:
+                g[k] = others[int(rng.integers(len(others)))]
+                sets.append(g)
+                kinds.append("cross_lineage_topical")
+        status = {tuple(sorted(s)): validate_evidence_set(q, s, store) for s in sets}
+        for s, kind in zip(sets, kinds):
+            v = status[tuple(sorted(s))]
+            if v.status == "ambiguous":
+                continue
+            valid = v.status == "valid"
+            if valid and len(s) > 2 and any(  # positives are MINIMAL valid sets
+                    validate_evidence_set(q, list(sub), store).status == "valid"
+                    for sub in itertools.combinations(s, len(s) - 1)):
+                valid, kind = False, "non_minimal"
+            out.append({"question_id": q.question_id, "charts": sorted(s), "label": int(valid),
+                        "size": len(s), "kind": kind, "reasons": v.reason_codes,
+                        "is_gold": sorted(s) == sorted(q.gold_chart_ids),
+                        "gold_size": len(q.gold_chart_ids), "lineage_group": q.lineage_group})
+    return out
+
+
+def cached_labels(data_root, ds, split: str, seed: int, extra_negatives: int) -> list[dict]:
+    path = data_root.path(f"runs/setlabels/{ds.dataset_hash[:16]}_{split}_s{seed}_n{extra_negatives}.jsonl")
+    if path.exists():
+        return read_jsonl(path)
+    rows = label_sets(ds, split, seed, extra_negatives)
+    write_jsonl(path, rows)
+    return rows
+
+
+class SetFeaturizer:
+    """Public inputs only: cached pixel / OCR-text embeddings and question-text embeddings."""
+
+    def __init__(self, index: CachedEmbeddingRetriever, text_vecs: np.ndarray | None):
+        self.emb = dict(zip(index.ids, index.emb))
+        self.text = dict(zip(index.ids, text_vecs)) if text_vecs is not None else None
+        self.queries = index.queries
+        self.dim = index.emb.shape[1]
+        self.text_dim = text_vecs.shape[1] if text_vecs is not None else 0
+
+    def batch(self, question_texts: list[str], sets: list[list[str]], ops: list[str]):
+        n = len(sets)
+        x = np.zeros((n, MAX_SET, self.dim), np.float32)
+        t = np.zeros((n, MAX_SET, self.text_dim), np.float32)
+        pad = np.ones((n, MAX_SET), bool)
+        for i, s in enumerate(sets):
+            for j, c in enumerate(s):
+                x[i, j] = self.emb[c]
+                if self.text is not None:
+                    t[i, j] = self.text[c]
+                pad[i, j] = False
+        q = np.stack([self.queries[text_key(qt)] for qt in question_texts]).astype(np.float32)
+        op = np.array([OPS.get(o, OPS["unknown"]) for o in ops], np.int64)
+        return q, x, t, pad, op
+
+
+def _tensors(feat: SetFeaturizer, rows, qtext: dict, device):
+    texts = [qtext[r["question_id"]] for r in rows]
+    q, x, t, pad, op = feat.batch(texts, [r["charts"] for r in rows], [parse_operation(s) for s in texts])
+    y = np.array([r["label"] for r in rows], np.float32)
+    return [torch.from_numpy(a).to(device) for a in (q, x, t, pad, op, y)]
+
+
+@torch.no_grad()
+def _logits(model, tens, batch=4096):
+    model.eval()
+    q, x, t, pad, op, _ = tens
+    return torch.cat([model(q[i:i + batch], x[i:i + batch], t[i:i + batch], pad[i:i + batch],
+                            op[i:i + batch]).float().cpu() for i in range(0, len(q), batch)]).numpy()
+
+
+def train_set_model(feat: SetFeaturizer, rows: dict, qtext: dict, cfg: SetTrainConfig, ckpt: Path,
+                    device, log=print):
+    """rows: {"train": [...], "dev": [...]}. Per-epoch atomic checkpoints; resumes from ``ckpt``."""
+    seed_everything(cfg.seed)
+    model = SetTransformer(feat.dim, feat.text_dim, cfg.d_model, layers=cfg.layers,
+                           dropout=cfg.dropout).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+    state = {"epoch": 0, "best": -1.0, "best_epoch": None, "best_model": None, "bad": 0, "history": []}
+    if ckpt.exists():
+        ck = torch.load(ckpt, map_location=device, weights_only=False)
+        if ck["config"] != asdict(cfg):
+            raise RuntimeError(f"{ckpt} was written with a different SetTrainConfig")
+        model.load_state_dict(ck["model"])
+        opt.load_state_dict(ck["optimizer"])
+        state = ck["state"]
+        torch.set_rng_state(ck["rng_cpu"])
+        if ck["rng_cuda"] is not None and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all(ck["rng_cuda"])
+    tr, dv = _tensors(feat, rows["train"], qtext, device), _tensors(feat, rows["dev"], qtext, device)
+    y = tr[5]
+    cells = {}
+    keys = [(r["size"], r["label"], parse_operation(qtext[r["question_id"]])) for r in rows["train"]]
+    for k in keys:
+        cells[k] = cells.get(k, 0) + 1
+    w = torch.tensor([len(keys) / (len(cells) * cells[k]) for k in keys], device=device)
+    n, bs = len(y), cfg.batch_size
+    while state["epoch"] < cfg.max_epochs and state["bad"] < cfg.patience:
+        model.train()
+        perm = torch.randperm(n, generator=torch.Generator().manual_seed(cfg.seed * 7919 + state["epoch"])).to(device)
+        total = 0.0
+        for b in range(math.ceil(n / bs)):
+            idx = perm[b * bs:(b + 1) * bs]
+            logit = model(tr[0][idx], tr[1][idx], tr[2][idx], tr[3][idx], tr[4][idx])
+            loss = (F.binary_cross_entropy_with_logits(logit, y[idx], reduction="none") * w[idx]).sum() / w[idx].sum()
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            if cfg.grad_clip:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
+            opt.step()
+            total += float(loss.detach())
+        m = pair_metrics(dv[5].cpu().numpy(), sigmoid(_logits(model, dv)), 0.5)
+        state["history"].append({"epoch": state["epoch"], "loss": total / math.ceil(n / bs),
+                                 "dev_auprc": m["auprc"], "dev_auroc": m["auroc"]})
+        log(f"epoch {state['epoch']:3d} loss {total / math.ceil(n / bs):.4f} dev AUPRC {m['auprc']:.4f} "
+            f"AUROC {m['auroc']:.4f}")
+        if (m["auprc"] or 0) > state["best"] + 1e-4:
+            state.update(best=m["auprc"], best_epoch=state["epoch"], bad=0,
+                         best_model={k: v.detach().cpu().clone() for k, v in model.state_dict().items()})
+        else:
+            state["bad"] += 1
+        state["epoch"] += 1
+        buf = io.BytesIO()
+        torch.save({"model": model.state_dict(), "optimizer": opt.state_dict(), "state": state,
+                    "config": asdict(cfg), "rng_cpu": torch.get_rng_state(),
+                    "rng_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None}, buf)
+        atomic_write_bytes(ckpt, buf.getvalue())
+    model.load_state_dict(state["best_model"])
+    dev_logits = _logits(model, dv)
+    temperature = fit_temperature(dev_logits, dv[5].cpu().numpy())
+    threshold = best_threshold(dv[5].cpu().numpy(), sigmoid(dev_logits / temperature))
+    return model, state, temperature, threshold
+
+
+class LearnedSetScorer:
+    uses_private_provenance = False
+
+    def __init__(self, data_root, model_rel: str, index: CachedEmbeddingRetriever, text_vecs,
+                 device: str = "auto", name: str | None = None):
+        self.device = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
+        ck = torch.load(data_root.path(f"{model_rel}/set_model.pt"), map_location=self.device, weights_only=False)
+        if ck["index_charts"] != index.manifest["charts"] or ck["revision"] != index.manifest["revision"]:
+            raise RuntimeError(f"{model_rel} was trained on a different embedding index")
+        self.model = SetTransformer(**ck["model_config"]).to(self.device).eval()
+        self.model.load_state_dict(ck["model"])
+        self.temperature = float(ck["temperature"])
+        self.feat = SetFeaturizer(index, text_vecs if ck["model_config"]["text_dim"] else None)
+        self.name = name or f"learned_{Path(model_rel).name}"
+
+    @torch.no_grad()
+    def score_sets(self, question: PublicQuestion, operation: str, sets) -> list[float]:
+        if type(question) is not PublicQuestion:
+            raise TypeError("LearnedSetScorer accepts only PublicQuestion")
+        q, x, t, pad, op = self.feat.batch([question.question] * len(sets), [list(s) for s in sets],
+                                           [operation] * len(sets))
+        args = [torch.from_numpy(a).to(self.device) for a in (q, x, t, pad, op)]
+        return torch.sigmoid(self.model(*args) / self.temperature).cpu().tolist()

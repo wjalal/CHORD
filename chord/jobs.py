@@ -1,0 +1,706 @@
+"""Job entry points (encode, evaluate) with run records, budget checks, resume and handoff.
+
+Call these through ``python -m chord.cli encode|evaluate ...``. Each job writes
+``runs/<run>/{run.json, resources.jsonl, metrics.json, handoff.md}``.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import math
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+from chord.cluster.budget import BudgetLedger
+from chord.cluster.handoff import write_handoff
+from chord.cluster.manifest import ResourceSampler, RunExistsError, create_run, finalize_run
+from chord.data.build import load_dataset
+from chord.hashing import stable_hash
+from chord.io import atomic_write_bytes, atomic_write_text, read_json, write_json, write_jsonl
+from chord.schemas import to_dict
+from chord.storage import DataRoot
+
+
+def _resume_command() -> list[str]:
+    return ["python", "-m", "chord.cli"] + sys.argv[1:]
+
+
+def _peak_gpu_mb() -> float | None:
+    try:
+        import torch
+        return torch.cuda.max_memory_allocated() / 2**20 if torch.cuda.is_available() else None
+    except ImportError:
+        return None
+
+
+def run_encode(data_root: DataRoot, dataset_rel: str, run_rel: str, owner: str, *, ledger_path: str,
+               model_id: str, revision: str = "main", device: str = "auto", dtype: str = "float16",
+               batch_size: int = 64, shard_size: int = 512, max_shards: int | None = None,
+               offline: bool = False, planned_hours: float = 1.0, dry_run: bool = False) -> int:
+    ds = load_dataset(data_root, dataset_rel)  # verifies every dataset file hash
+    corpus, public = ds.store.public_corpus(), ds.public_questions()
+    ledger = BudgetLedger.load(ledger_path)
+    decision = ledger.check(owner, planned_hours)
+    plan = {"job": "encode", "owner": owner, "dataset": dataset_rel, "dataset_hash": ds.dataset_hash,
+            "n_images": len(corpus), "n_queries": len({q.question for q in public}),
+            "shards": math.ceil(len(corpus) / shard_size), "shard_size": shard_size,
+            "batch_size": batch_size, "model_id": model_id, "revision": revision,
+            "device": device, "dtype": dtype, "planned_hours": planned_hours,
+            "budget": {"allowed": decision.allowed, "consumed_h": decision.consumed_hours,
+                       "remaining_after_h": decision.remaining_after, "warnings": decision.warnings},
+            "outputs": [f"{run_rel}/{n}" for n in ("embeddings.npy", "chart_ids.json", "queries.npy",
+                                                   "query_ids.json", "index_manifest.json",
+                                                   "run.json", "handoff.md")]}
+    print(json.dumps(plan, indent=2))
+    if dry_run:
+        return 0
+    if not decision.allowed:
+        print(f"refusing: {decision.reason}", file=sys.stderr)
+        return 1
+
+    run_json = data_root.path(run_rel) / "run.json"
+    if run_json.exists():
+        if read_json(run_json)["status"] == "completed":
+            print(f"{run_rel} is already complete; nothing to do")
+            return 0
+        print(f"resuming {run_rel}")
+    else:
+        create_run(data_root, run_rel, owner, {k: plan[k] for k in plan if k not in ("budget", "outputs")},
+                   ds.dataset_hash, planned_hours=planned_hours)
+    sampler = ResourceSampler(data_root, run_rel)
+
+    from chord.retrieval.embed import encode_corpus, encode_queries, write_index_manifest
+    from chord.retrieval.siglip2 import SigLIP2Encoder
+
+    t0 = time.perf_counter()
+    encoder = SigLIP2Encoder(model_id, revision, device, dtype, offline)
+    info = encoder.info()
+    sampler.sample(event="model_loaded", seconds=round(time.perf_counter() - t0, 2), **info)
+    t1 = time.perf_counter()
+    status = encode_corpus(data_root, corpus, ds.dataset_hash, run_rel, encoder,
+                           batch_size=batch_size, shard_size=shard_size, max_shards=max_shards,
+                           sampler=sampler)
+    encode_s = time.perf_counter() - t1
+    if not status["complete"]:
+        finalize_run(data_root, run_rel, "interrupted", extra={"encoder": info})
+        write_handoff(data_root, run_rel, owner, [f"{run_rel}/shards"],
+                      last_completed=f"{status['done']}/{status['done'] + status['pending']} shards",
+                      resume_command=_resume_command(), remaining_budget_h=None,
+                      pending=[f"{status['pending']} shards", "query encoding", "index manifest"])
+        print(f"stopped with {status['pending']} shards pending; re-run the same command to resume")
+        return 3
+
+    q = encode_queries(data_root, public, run_rel, encoder)
+    manifest = write_index_manifest(data_root, run_rel, status["meta"],
+                                    {"n": status["n"], "dim": status["dim"], "dataset_rel": dataset_rel,
+                                     "encoder_info": info, **q})
+    ran = len(status["ran"])
+    images_this_session = sum(min(shard_size, len(corpus) - i * shard_size) for i in status["ran"])
+    metrics = {"n_images": status["n"], "dim": status["dim"], "n_queries": q["n_queries"],
+               "shards_encoded_this_session": ran, "encode_seconds": round(encode_s, 2),
+               "images_per_s": round(images_this_session / encode_s, 2) if ran and encode_s else None,
+               "peak_gpu_mem_mb": _peak_gpu_mb(), "gpu_name": info.get("gpu_name")}
+    sampler.sample(event="done", **metrics)
+    record = finalize_run(data_root, run_rel, "completed", metrics=metrics, extra={"encoder": info})
+    files = [f"{run_rel}/{n}" for n in list(manifest["files"]) + ["index_manifest.json"]]
+    write_handoff(data_root, run_rel, owner, files, last_completed="all shards + queries",
+                  resume_command=["python", "-m", "chord.cli", "evaluate", "--dataset", dataset_rel,
+                                  "--retriever", "siglip2", "--index", run_rel,
+                                  "--data-root", str(data_root.root)],
+                  remaining_budget_h=None, pending=["evaluate", "Phase 3 pair-model training"],
+                  notes=f"Observed wall time for this run record: {record['observed_hours']:.3f} h. "
+                        "Record allocated node-hours from the scheduler with `chord.cli budget record`.")
+    print(json.dumps(metrics, indent=2))
+    return 0
+
+
+def run_train_pair(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel: str, owner: str,
+                   cfg, *, ledger_path: str, planned_hours: float = 1.0, device: str = "auto",
+                   dry_run: bool = False, max_steps: int | None = None) -> int:
+    import torch
+
+    from chord.compatibility.labels import build_pair_data, load_index
+    from chord.compatibility.train import (best_threshold, fit_temperature, grouped, pair_metrics,
+                                           predict_logits, sigmoid, train_pair_model)
+
+    from chord.retrieval.embed import load_chart_texts
+
+    ds = load_dataset(data_root, dataset_rel)
+    index = load_index(data_root, ds, index_rel)
+    text_vecs = load_chart_texts(data_root, index_rel, index.ids) if cfg.use_ocr_text else None
+    data = {s: build_pair_data(data_root, ds, index, s,
+                               exclude_invalid_twins=cfg.exclude_invalid_twins and s == "train",
+                               exclude_twin_negatives=cfg.exclude_twin_negatives and s == "train",
+                               text_vecs=text_vecs)
+            for s in ("train", "dev", "test")}
+    decision = BudgetLedger.load(ledger_path).check(owner, planned_hours)
+    plan = {"job": "train-pair", "owner": owner, "dataset": dataset_rel, "dataset_hash": ds.dataset_hash,
+            "index": index_rel, "encoder": index.manifest["model_id"], "revision": index.manifest["revision"],
+            "config": to_dict(cfg), "examples": {s: d.counts for s, d in data.items()},
+            "budget": {"allowed": decision.allowed, "warnings": decision.warnings}}
+    print(json.dumps(plan, indent=2, default=str))
+    if dry_run:
+        return 0
+    if not decision.allowed:
+        print(f"refusing: {decision.reason}", file=sys.stderr)
+        return 1
+    run_dir = data_root.path(run_rel)
+    if (run_dir / "run.json").exists():
+        if read_json(run_dir / "run.json")["status"] == "completed":
+            print(f"{run_rel} already complete")
+            return 0
+    else:
+        create_run(data_root, run_rel, owner, {k: plan[k] for k in ("dataset", "index", "encoder",
+                                                                     "revision", "config")},
+                   ds.dataset_hash, planned_hours=planned_hours)
+    dev_ = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
+    sampler = ResourceSampler(data_root, run_rel)
+    log_path = run_dir / "logs" / "train.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def log(msg: str) -> None:
+        print(msg, flush=True)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(msg + "\n")
+
+    t0 = time.perf_counter()
+    model, state, status = train_pair_model(data["train"], data["dev"], cfg, run_dir / "checkpoint.pt",
+                                            dev_, log=log, max_steps=max_steps)
+    train_s = time.perf_counter() - t0
+    sampler.sample(event="train_end", status=status, step=state["step"], seconds=round(train_s, 2))
+    if status != "completed":
+        finalize_run(data_root, run_rel, "interrupted")
+        write_handoff(data_root, run_rel, owner, [f"{run_rel}/checkpoint.pt"],
+                      last_completed=f"step {state['step']} (epoch {state['epoch']}, batch {state['batch']})",
+                      resume_command=_resume_command(), remaining_budget_h=None,
+                      pending=["finish training", "calibration", "metrics"])
+        return 3
+
+    logits = {s: predict_logits(model, d, dev_) for s, d in data.items()}
+    temperature = fit_temperature(logits["dev"], data["dev"].y)
+    threshold = best_threshold(data["dev"].y, sigmoid(logits["dev"] / temperature))
+    metrics = {"temperature": temperature, "threshold": threshold, "best_epoch": state["best_epoch"],
+               "steps": state["step"], "train_seconds": round(train_s, 2),
+               "peak_gpu_mem_mb": _peak_gpu_mb(), "device": dev_, "history": state["history"]}
+    for s, d in data.items():
+        p = sigmoid(logits[s] / temperature)
+        metrics[s] = {"overall": pair_metrics(d.y, p, threshold),
+                      "uncalibrated_overall": pair_metrics(d.y, sigmoid(logits[s]), 0.5),
+                      "by_operation": grouped(d, p, threshold, "operation"),
+                      "by_pair_kind": grouped(d, p, threshold, "pair_kind"),
+                      "by_mutation": grouped(d, p, threshold, "mutation", min_n=5)}
+        write_jsonl(run_dir / f"predictions_{s}.jsonl",
+                    [{**m, "label": int(y), "p_valid": float(pv)} for m, y, pv in zip(d.meta, d.y, p)])
+    buf = io.BytesIO()
+    torch.save({"model": model.state_dict(), "model_config": model.config, "train_config": to_dict(cfg),
+                "temperature": temperature, "threshold": threshold, "index_rel": index_rel,
+                "index_charts": index.manifest["charts"], "revision": index.manifest["revision"],
+                "encoder": index.manifest["model_id"], "dataset_hash": ds.dataset_hash,
+                "ocr_text": cfg.use_ocr_text,
+                "ocr_text_manifest": read_json(data_root.path(index_rel) / "ocr_text_manifest.json")
+                if cfg.use_ocr_text else None}, buf)
+    atomic_write_bytes(run_dir / "model.pt", buf.getvalue())
+    finalize_run(data_root, run_rel, "completed", metrics=metrics)
+    write_handoff(data_root, run_rel, owner, [f"{run_rel}/model.pt", f"{run_rel}/metrics.json"],
+                  last_completed=f"best epoch {state['best_epoch']}, {state['step']} steps",
+                  resume_command=["python", "-m", "chord.cli", "evaluate", "--dataset", dataset_rel,
+                                  "--retriever", "bm25", "--pair-model", run_rel,
+                                  "--data-root", str(data_root.root)],
+                  remaining_budget_h=None, pending=["end-to-end selection evaluation"])
+    summary = {s: {k: metrics[s]["overall"][k] for k in ("auroc", "auprc", "macro_f1", "ece", "n", "positives")}
+               for s in ("train", "dev", "test")}
+    print(json.dumps({"temperature": temperature, "threshold": threshold,
+                      "best_epoch": state["best_epoch"], "train_seconds": metrics["train_seconds"],
+                      **summary}, indent=2))
+    return 0
+
+
+def run_ocr(data_root: DataRoot, dataset_rel: str, run_rel: str, owner: str, *, model_id: str,
+            batch_size: int = 8, shard_size: int = 32, max_shards: int | None = None,
+            offline: bool = False, kind: str = "vlm") -> int:
+    """``kind="vlm"``: visible-text transcription; ``kind="deplot"``: chart-to-table derendering."""
+    from chord.retrieval.ocr_optional import VLMTranscriber, transcribe_corpus
+
+    if kind == "deplot":
+        from chord.retrieval.derender import DeplotTranscriber as VLMTranscriber  # noqa: N814
+
+    ds = load_dataset(data_root, dataset_rel)
+    corpus = ds.store.public_corpus()
+    run_json = data_root.path(run_rel) / "run.json"
+    if run_json.exists() and read_json(run_json)["status"] == "completed":
+        print(f"{run_rel} already complete")
+        return 0
+    if not run_json.exists():
+        create_run(data_root, run_rel, owner, {"dataset": dataset_rel, "model_id": model_id,
+                                               "batch_size": batch_size, "shard_size": shard_size},
+                   ds.dataset_hash)
+    sampler = ResourceSampler(data_root, run_rel)
+    t0 = time.perf_counter()
+    tr = VLMTranscriber(model_id, offline=offline)
+    sampler.sample(event="model_loaded", seconds=round(time.perf_counter() - t0, 2), **tr.info())
+    t1 = time.perf_counter()
+    status = transcribe_corpus(data_root, corpus, run_rel, tr, shard_size=shard_size,
+                               batch_size=batch_size, sampler=sampler, max_shards=max_shards)
+    seconds = time.perf_counter() - t1
+    if not status["complete"]:
+        finalize_run(data_root, run_rel, "interrupted", extra={"transcriber": tr.info()})
+        print(f"{status['pending']} shards pending; re-run to resume")
+        return 3
+    metrics = {"n_images": len(corpus), "seconds_this_session": round(seconds, 2),
+               "shards_this_session": len(status["ran"]), "peak_gpu_mem_mb": _peak_gpu_mb()}
+    finalize_run(data_root, run_rel, "completed", metrics=metrics, extra={"transcriber": tr.info()})
+    write_handoff(data_root, run_rel, owner, [f"{run_rel}/ocr.json", f"{run_rel}/ocr_manifest.json"],
+                  last_completed="all shards", resume_command=_resume_command(),
+                  remaining_budget_h=None, pending=["evaluate --retriever bm25_ocr"])
+    print(json.dumps(metrics, indent=2))
+    return 0
+
+
+def run_finetune_pair(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel: str, owner: str,
+                      cfg) -> int:
+    from chord.compatibility.finetune import run_finetune
+
+    ds = load_dataset(data_root, dataset_rel)
+    run_dir = data_root.path(run_rel)
+    if (run_dir / "run.json").exists() and read_json(run_dir / "run.json")["status"] == "completed":
+        print(f"{run_rel} already complete")
+        return 0
+    if not (run_dir / "run.json").exists():
+        create_run(data_root, run_rel, owner, {"dataset": dataset_rel, "base_index": index_rel,
+                                               "config": to_dict(cfg)}, ds.dataset_hash)
+    (run_dir / "logs").mkdir(parents=True, exist_ok=True)
+
+    def log(msg):
+        print(msg, flush=True)
+        with open(run_dir / "logs" / "finetune.log", "a", encoding="utf-8") as f:
+            f.write(msg + "\n")
+
+    res = run_finetune(data_root, ds, index_rel, run_rel, cfg, log=log)
+    finalize_run(data_root, run_rel, "completed", metrics=res)
+    write_handoff(data_root, run_rel, owner, [f"{run_rel}/{n}" for n in
+                                              ("model.pt", "embeddings.npy", "index_manifest.json")],
+                  last_completed=f"best step {res['best_step']}", resume_command=_resume_command(),
+                  remaining_budget_h=None, pending=["evaluate --pair-model " + run_rel])
+    print(json.dumps({s: {k: res["metrics"][s][k] for k in ("auroc", "auprc")} for s in res["metrics"]}
+                     | {"seconds": res["seconds"], "peak_gpu_mem_mb": round(res["peak_gpu_mem_mb"])}, indent=2))
+    return 0
+
+
+def run_train_set(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel: str, owner: str,
+                  cfg, *, device: str = "auto") -> int:
+    import torch
+
+    from chord.compatibility.labels import load_index
+    from chord.compatibility.set_model import (LearnedSetScorer, _logits, _tensors, cached_labels,
+                                               SetFeaturizer, train_set_model)
+    from chord.compatibility.train import pair_metrics, sigmoid
+    from chord.retrieval.embed import load_chart_texts
+
+    ds = load_dataset(data_root, dataset_rel)
+    index = load_index(data_root, ds, index_rel)
+    text_vecs = load_chart_texts(data_root, index_rel, index.ids) if cfg.use_ocr_text else None
+    feat = SetFeaturizer(index, text_vecs)
+    rows = {s: cached_labels(data_root, ds, s, 42, cfg.extra_negatives) for s in ("train", "dev", "test")}
+    qtext = {q.question_id: q.question for q in ds.questions}
+    run_dir = data_root.path(run_rel)
+    if (run_dir / "run.json").exists() and read_json(run_dir / "run.json")["status"] == "completed":
+        print(f"{run_rel} already complete")
+        return 0
+    if not (run_dir / "run.json").exists():
+        create_run(data_root, run_rel, owner, {"dataset": dataset_rel, "index": index_rel,
+                                               "config": to_dict(cfg),
+                                               "n_sets": {s: len(r) for s, r in rows.items()}},
+                   ds.dataset_hash)
+    dev_ = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
+    t0 = time.perf_counter()
+    model, state, temperature, threshold = train_set_model(feat, rows, qtext, cfg, run_dir / "checkpoint.pt", dev_)
+    metrics = {"temperature": temperature, "threshold": threshold, "best_epoch": state["best_epoch"],
+               "train_seconds": round(time.perf_counter() - t0, 1), "peak_gpu_mem_mb": _peak_gpu_mb(),
+               "history": state["history"]}
+    for s, r in rows.items():
+        p = sigmoid(_logits(model, _tensors(feat, r, qtext, dev_)) / temperature)
+        y = np.array([x["label"] for x in r], dtype=float)
+        metrics[s] = {"overall": pair_metrics(y, p, threshold)}
+        for size in (2, 3):
+            idx = [i for i, x in enumerate(r) if x["size"] == size]
+            if idx:
+                metrics[s][f"size{size}"] = pair_metrics(y[idx], p[idx], threshold)
+    buf = io.BytesIO()
+    torch.save({"model": model.state_dict(), "model_config": model.config, "train_config": to_dict(cfg),
+                "temperature": temperature, "threshold": threshold, "index_rel": index_rel,
+                "index_charts": index.manifest["charts"], "revision": index.manifest["revision"],
+                "dataset_hash": ds.dataset_hash}, buf)
+    atomic_write_bytes(run_dir / "set_model.pt", buf.getvalue())
+    LearnedSetScorer(data_root, run_rel, index, text_vecs, device=dev_)  # load check
+    finalize_run(data_root, run_rel, "completed", metrics=metrics)
+    print(json.dumps({s: {k: metrics[s]["overall"][k] for k in ("auroc", "auprc", "n", "positives")}
+                      for s in rows}, indent=2))
+    return 0
+
+
+def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, ocr_rel: str,
+                      set_models: list[str], pair_model: str | None, splits: list[str], k: int,
+                      seed: int, owner: str, expand: tuple[int, int] | None = None,
+                      expand_index_rel: str | None = None) -> int:
+    """Stage B evaluation on BM25+OCR pools: top-2, top-3, best learned pair, pairwise-mean set
+    ablation, learned set model(s) and the oracle set ceiling. Set-model beta is tuned on dev."""
+    import torch
+
+    from chord.compatibility.labels import load_index
+    from chord.compatibility.predict import LearnedPairScorer
+    from chord.compatibility.set_model import LearnedSetScorer
+    from chord.evaluation.evaluate import compare_methods, evaluate_method, summarize
+    from chord.evaluation.run import BETAS, KS, report_markdown
+    from chord.retrieval.base import retrieve_all
+    from chord.retrieval.bm25 import OCRBM25Retriever
+    from chord.retrieval.embed import load_chart_texts
+    from chord.retrieval.ocr_optional import load_ocr
+    from chord.selection.pair_search import SelectionWeights, select_evidence
+    from chord.selection.set_search import HybridSetScorer, OracleSetScorer, PairAsSetScorer, select_set
+
+    out = data_root.path(out_rel)
+    if (out / "report.json").exists():
+        raise RunExistsError(f"{out_rel}/report.json exists")
+    ds = load_dataset(data_root, dataset_rel)
+    corpus = ds.store.public_corpus()
+    r = OCRBM25Retriever(load_ocr(data_root, ocr_rel, corpus)).fit_or_load(corpus)
+    create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "ocr": ocr_rel, "set_models": set_models,
+                                           "pair_model": pair_model, "k": k}, ds.dataset_hash)
+    qmap = ds.questions_by_id()
+    scorers = {}
+    for m in set_models:
+        ck = torch.load(data_root.path(f"{m}/set_model.pt"), map_location="cpu", weights_only=False)
+        index = load_index(data_root, ds, ck["index_rel"])
+        tv = load_chart_texts(data_root, ck["index_rel"], index.ids) if ck["model_config"]["text_dim"] else None
+        scorers[f"learned_{Path(m).name}"] = LearnedSetScorer(data_root, m, index, tv)
+    pair = LearnedPairScorer.from_run(data_root, pair_model, corpus) if pair_model else None
+    if pair is not None:  # hybrid: pair model for pairs, set model for triples (beta tuned on dev)
+        for name, sc in list(scorers.items()):
+            scorers[f"hybrid_{name}"] = HybridSetScorer(pair, sc)
+    ranked = {s: retrieve_all(r, [q.to_public() for q in ds.questions if q.split == s], max(KS))
+              for s in set(splits) | {"dev"}}
+    # Explicit candidate expansion (restoration): top-k plus image-embedding neighbours of the top
+    # `seeds` candidates, appended below them. Public inputs only; reported as a larger pool.
+    pools, k_eff = ranked, k
+    if expand:
+        seeds_n, per_seed = expand
+        nn_index = load_index(data_root, ds, expand_index_rel)
+        pos = {c: i for i, c in enumerate(nn_index.ids)}
+        emb = nn_index.emb
+        pools = {}
+        for s, per_q in ranked.items():
+            pools[s] = {}
+            for qid, hits in per_q.items():
+                top = hits[:k]
+                have = {c for c, _ in top}
+                floor = min(sc for _, sc in top) if top else 0.0
+                extra = []
+                for c, _ in top[:seeds_n]:
+                    order = np.argsort(-(emb @ emb[pos[c]]), kind="stable")
+                    picked = 0
+                    for j in order:
+                        cid = nn_index.ids[j]
+                        if cid not in have:
+                            have.add(cid)
+                            extra.append(cid)
+                            picked += 1
+                            if picked == per_seed:
+                                break
+                pools[s][qid] = top + [(cid, floor - 1e-6 * (n + 1)) for n, cid in enumerate(extra)]
+        k_eff = k + seeds_n * per_seed
+
+    def run(split, name, fn):
+        qs = [q for q in ds.questions if q.split == split]
+        sels = {q.question_id: fn(q.to_public(), pools[split][q.question_id]) for q in qs}
+        return sels, evaluate_method(qs, ranked[split], sels, ds.store, KS)
+
+    tuning = {}
+    for name, sc in scorers.items():
+        table = {}
+        for beta in BETAS:
+            _, rows = run("dev", name, lambda pq, c, sc=sc, beta=beta: select_set(
+                pq, c, sc, k=k_eff, weights=SelectionWeights(beta=beta), method=name))
+            table[beta] = sum(x["strict_composable_success"] for x in rows) / max(1, len(rows))
+        tuning[name] = {"beta_tuned_on_dev": max(BETAS, key=lambda b: (table[b], -b)), "dev_strict_by_beta": table}
+        print(f"{name}: {tuning[name]}")
+    oracle = OracleSetScorer(ds.store, qmap, i_understand_this_is_an_upper_bound=True)
+    report, by_split = {"tuning": tuning, "splits": {}}, {}
+    for split in splits:
+        methods = {
+            "top2": lambda pq, c: select_evidence(pq, c[:k_eff], None, budget=2, method="top2"),
+            "top3": lambda pq, c: select_evidence(pq, c[:k_eff], None, budget=3, method="top3"),
+            "oracle_set_UPPER_BOUND": lambda pq, c: select_set(pq, c, oracle, k=k_eff, method="oracle_set"),
+        }
+        if pair is not None:
+            methods["learned_pair_best_pair"] = lambda pq, c: select_evidence(
+                pq, c[:k_eff], pair, budget=2, weights=SelectionWeights(beta=2.0), method="learned_pair")
+            pas = PairAsSetScorer(pair)
+            methods["pairwise_mean_set"] = lambda pq, c: select_set(pq, c, pas, k=k_eff, method=pas.name)
+        for name, sc in scorers.items():
+            beta = tuning[name]["beta_tuned_on_dev"]
+            methods[name] = lambda pq, c, sc=sc, beta=beta, name=name: select_set(
+                pq, c, sc, k=k_eff, weights=SelectionWeights(beta=beta), method=name)
+        res = {}
+        for name, fn in methods.items():
+            sels, rows = run(split, name, fn)
+            write_jsonl(out / split / "eval" / f"{name}_rows.jsonl", rows)
+            write_jsonl(out / split / "selections" / f"{name}.jsonl", [to_dict(s) for _, s in sorted(sels.items())])
+            res[name] = {"rows": rows, "summary": summarize(rows, KS, seed=seed)}
+        for name, v in res.items():
+            if name != "top2":
+                v["paired_vs_top2_strict_success"] = compare_methods(v["rows"], res["top2"]["rows"],
+                                                                     "strict_composable_success", seed=seed)
+        by_split[split] = res
+        report["splits"][split] = {n: {"summary": v["summary"],
+                                       "paired_vs_top2_strict_success": v.get("paired_vs_top2_strict_success")}
+                                   for n, v in res.items()}
+    write_json(out / "report.json", report)
+    md = report_markdown(f"Stage B set selection: {dataset_rel}", {"candidate_k": k, "max_set": 3}, by_split)
+    atomic_write_text(out / "report.md", md)
+    finalize_run(data_root, out_rel, "completed")
+    for split, res in by_split.items():
+        print(f"== {split}")
+        for name, v in res.items():
+            s = v["summary"]
+            g = s.get("by_gold_size", {})
+            print(f"  {name:44s} strict {s['metrics']['strict_composable_success']['mean']:.3f} "
+                  f"| gold2 {g.get('2', {}).get('strict_composable_success', {}).get('mean', float('nan')):.3f} "
+                  f"gold3 {g.get('3', {}).get('strict_composable_success', {}).get('mean', float('nan')):.3f} "
+                  f"size_acc {g.get('size_accuracy', float('nan')):.3f}")
+    return 0
+
+
+def run_table_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: str, owner: str, *,
+                 methods: list[str], derender_rel: str, ocr_rel: str, split: str = "test",
+                 seed: int = 42) -> int:
+    """Derender-then-execute reader over each method's selections (CPU; transcripts cached)."""
+    from chord.evaluation.reader import grade
+    from chord.evaluation.table_reader import answer
+    from chord.evaluation.uncertainty import group_bootstrap, paired_group_bootstrap
+    from chord.io import read_jsonl
+    from chord.retrieval.ocr_optional import load_ocr
+
+    out = data_root.path(out_rel)
+    if (out / "report.json").exists():
+        raise RunExistsError(f"{out_rel}/report.json exists")
+    ds = load_dataset(data_root, dataset_rel)
+    corpus = ds.store.public_corpus()
+    tables, texts = load_ocr(data_root, derender_rel, corpus), load_ocr(data_root, ocr_rel, corpus)
+    qs = sorted((q for q in ds.questions if q.split == split), key=lambda q: q.question_id)
+    labels = {}
+    for cid in ds.store.charts:
+        t = ds.store.table(cid)
+        labels.update(dict(zip(t["entity_id"], t["entity_label"])))
+    sels = {m: {r["question_id"]: r["selected_chart_ids"]
+                for r in read_jsonl(data_root.path(f"{eval_rel}/{split}/selections/{m}.jsonl"))}
+            for m in methods}
+    sels["gold_evidence"] = {q.question_id: q.gold_chart_ids for q in qs}
+    create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "eval": eval_rel, "split": split,
+                                           "methods": list(sels), "derender": derender_rel,
+                                           "ocr": ocr_rel}, ds.dataset_hash)
+    results = {}
+    for method, sel in sels.items():
+        rows = []
+        for q in qs:
+            ids = sel.get(q.question_id, [])
+            res = answer(q.question, [tables[c] for c in ids], [texts[c] for c in ids])
+            g = grade(res["answer"], q, labels) if res["answer"] else {
+                "raw": "", "parsed": None, "correct": False, "correct_lenient": False}
+            rows.append({"question_id": q.question_id, "method": method, "answer_type": q.answer_type,
+                         "lineage_group": q.lineage_group, "roles": res["roles"],
+                         "parsed_program": res["program"], "gold": q.gold_answer, **g})
+        write_jsonl(out / f"{method}_rows.jsonl", rows)
+        results[method] = rows
+    groups = [r["lineage_group"] for r in results["gold_evidence"]]
+    base_name = next(m for m in methods if m.endswith("_top2"))
+    report = {"split": split, "n_questions": len(qs), "methods": {}}
+    for method, rows in results.items():
+        e = {k: group_bootstrap([float(r[k]) for r in rows], groups, seed=seed)
+             for k in ("correct", "correct_lenient")}
+        e["by_answer_type"] = {t: sum(r["correct"] for r in rows if r["answer_type"] == t) /
+                               max(1, sum(1 for r in rows if r["answer_type"] == t))
+                               for t in ("entity", "measure", "number")}
+        if method != base_name:
+            e["paired_vs_top2_correct"] = paired_group_bootstrap(
+                {r["question_id"]: float(r["correct"]) for r in rows},
+                {r["question_id"]: float(r["correct"]) for r in results[base_name]},
+                {r["question_id"]: r["lineage_group"] for r in rows}, seed=seed)
+        report["methods"][method] = e
+    write_json(out / "report.json", report)
+    finalize_run(data_root, out_rel, "completed", metrics=report)
+    for m, e in report["methods"].items():
+        d = e.get("paired_vs_top2_correct")
+        dd = f" Δ vs top-2 {d['mean']:+.3f} [{d['lo']:+.3f},{d['hi']:+.3f}]" if d else ""
+        print(f"{m:66s} acc {e['correct']['mean']:.3f} lenient {e['correct_lenient']['mean']:.3f} "
+              f"{ {k: round(v, 2) for k, v in e['by_answer_type'].items()} }{dd}")
+    return 0
+
+
+def run_reader_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: str, owner: str, *,
+                  methods: list[str], split: str = "test", include_gold: bool = True,
+                  batch_size: int = 8, model_id: str = "Qwen/Qwen2.5-VL-3B-Instruct",
+                  max_questions: int | None = None, seed: int = 42) -> int:
+    from PIL import Image
+
+    from chord.evaluation.reader import VLMReader, build_prompt, grade
+    from chord.evaluation.uncertainty import group_bootstrap, paired_group_bootstrap
+    from chord.io import read_jsonl
+    from chord.retrieval.ocr_optional import VLMTranscriber
+
+    out = data_root.path(out_rel)
+    if (out / "report.json").exists():
+        raise RunExistsError(f"{out_rel}/report.json exists")
+    ds = load_dataset(data_root, dataset_rel)
+    qs = sorted((q for q in ds.questions if q.split == split), key=lambda q: q.question_id)
+    qs = qs[:max_questions] if max_questions else qs
+    labels = {}
+    for cid in ds.store.charts:
+        t = ds.store.table(cid)
+        labels.update(dict(zip(t["entity_id"], t["entity_label"])))
+    sels = {}
+    for m in methods:
+        rows = read_jsonl(data_root.path(f"{eval_rel}/{split}/selections/{m}.jsonl"))
+        sels[m] = {r["question_id"]: r["selected_chart_ids"] for r in rows}
+    if include_gold:
+        sels["gold_evidence"] = {q.question_id: q.gold_chart_ids for q in qs}
+    create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "eval": eval_rel, "split": split,
+                                           "methods": list(sels), "model_id": model_id}, ds.dataset_hash)
+    sampler = ResourceSampler(data_root, out_rel)
+    reader = VLMReader(VLMTranscriber(model_id))
+    results, t0 = {}, time.perf_counter()
+    for method, sel in sels.items():
+        rows = []
+        for b in range(0, len(qs), batch_size):
+            batch = qs[b:b + batch_size]
+            imgs = []
+            for q in batch:
+                ims = []
+                for cid in sel.get(q.question_id, []):
+                    with Image.open(data_root.path(ds.store.chart(cid).image_path)) as im:
+                        ims.append(im.convert("RGB"))
+                imgs.append(ims)
+            answers = reader.answer([build_prompt(q.question) for q in batch], imgs)
+            for q, ims, a in zip(batch, imgs, answers):
+                g = grade(a, q, labels) if ims else {"raw": "", "parsed": None, "correct": False,
+                                                     "correct_lenient": False}
+                rows.append({"question_id": q.question_id, "method": method, "answer_type": q.answer_type,
+                             "operation": q.operation, "lineage_group": q.lineage_group,
+                             "n_images": len(ims), "gold": q.gold_answer, **g})
+        write_jsonl(out / f"{method}_rows.jsonl", rows)
+        results[method] = rows
+        sampler.sample(event="reader_method_done", method=method, n=len(rows))
+    report = {"split": split, "n_questions": len(qs), "methods": {}, "seconds": round(time.perf_counter() - t0, 1)}
+    groups = [r["lineage_group"] for r in next(iter(results.values()))]
+    base = results.get(next((m for m in sels if m.endswith("_top2")), ""), None)
+    for method, rows in results.items():
+        entry = {k: group_bootstrap([float(r[k]) for r in rows], groups, seed=seed)
+                 for k in ("correct", "correct_lenient")}
+        entry["by_answer_type"] = {
+            t: sum(r["correct"] for r in rows if r["answer_type"] == t) /
+               max(1, sum(1 for r in rows if r["answer_type"] == t))
+            for t in ("entity", "measure", "number")}
+        if base is not None and rows is not base:
+            entry["paired_vs_top2_correct"] = paired_group_bootstrap(
+                {r["question_id"]: float(r["correct"]) for r in rows},
+                {r["question_id"]: float(r["correct"]) for r in base},
+                {r["question_id"]: r["lineage_group"] for r in rows}, seed=seed)
+        report["methods"][method] = entry
+    write_json(out / "report.json", report)
+    finalize_run(data_root, out_rel, "completed", metrics=report)
+    for m, e in report["methods"].items():
+        print(f"{m:70s} acc {e['correct']['mean']:.3f} [{e['correct']['lo']:.3f},{e['correct']['hi']:.3f}] "
+              f"lenient {e['correct_lenient']['mean']:.3f} by_type {e['by_answer_type']}")
+    return 0
+
+
+def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever: str, *,
+                 index_rel: str | None, splits: list[str], k: int, seed: int, owner: str,
+                 overwrite: bool = False, pair_models: list[str] | None = None,
+                 ocr_rel: str | None = None, twin_density: float = 1.0) -> int:
+    from chord.evaluation.run import KS, report_markdown, run_methods
+    from chord.retrieval.base import RandomRetriever, retrieve_all
+    from chord.retrieval.bm25 import BM25Retriever
+
+    out = data_root.path(out_rel)
+    if (out / "report.json").exists() and not overwrite:
+        raise RunExistsError(f"{out_rel}/report.json exists; choose a new --output-dir")
+    ds = load_dataset(data_root, dataset_rel)
+    full_corpus = ds.store.public_corpus()
+    # Adversarial load: keep each counterfactual chart with probability `twin_density`
+    # (deterministic by chart id). Originals, and hence every gold chart, are always kept.
+    keep = [c for c in full_corpus.ids()
+            if ds.store.chart(c).mutation is None
+            or int(stable_hash([seed, "twin_density", c], 8), 16) / 16**8 < twin_density]
+    corpus = full_corpus.subset(keep)
+    if retriever == "bm25":
+        r = BM25Retriever()
+    elif retriever == "random":
+        r = RandomRetriever(seed)
+    elif retriever == "bm25_ocr":
+        from chord.retrieval.bm25 import OCRBM25Retriever
+        from chord.retrieval.ocr_optional import load_ocr
+        if not ocr_rel:
+            raise ValueError("--retriever bm25_ocr needs --ocr <ocr run dir>")
+        r = OCRBM25Retriever(load_ocr(data_root, ocr_rel, full_corpus))  # verify vs full dataset
+    elif retriever == "siglip2":
+        from chord.retrieval.embed import CachedEmbeddingRetriever
+        if not index_rel:
+            raise ValueError("--retriever siglip2 needs --index <encode run dir>")
+        r = CachedEmbeddingRetriever(data_root, index_rel)
+    else:
+        raise ValueError(f"unknown retriever {retriever}")
+    r.fit_or_load(corpus)
+    params = {"dataset": dataset_rel, "retriever": r.name, "modality": r.modality, "index": index_rel,
+              "splits": splits, "k": k, "budget": 2, "seed": seed, "pair_models": pair_models or [],
+              "ocr": ocr_rel, "twin_density": twin_density, "corpus_size": len(corpus)}
+    create_run(data_root, out_rel, owner, params, ds.dataset_hash, exist_ok=overwrite)
+
+    learned, tuning = {}, {}
+    if pair_models:
+        from chord.compatibility.predict import LearnedPairScorer
+        from chord.evaluation.run import tune_beta
+        from chord.selection.pair_search import SelectionWeights
+
+        dev_qs = [q for q in ds.questions if q.split == "dev"]
+        dev_ranked = retrieve_all(r, [q.to_public() for q in dev_qs], max(KS))
+        for model_rel in pair_models:
+            scorer = LearnedPairScorer.from_run(data_root, model_rel, full_corpus)
+            beta, table = tune_beta(dev_qs, dev_ranked, corpus, ds.store, scorer, k)
+            learned[scorer.name] = (scorer, SelectionWeights(beta=beta))
+            tuning[scorer.name] = {"model": model_rel, "beta_tuned_on_dev": beta,
+                                   "dev_strict_by_beta": table}
+            print(f"{scorer.name}: beta={beta} chosen on dev {table}")
+
+    by_split, report = {}, {"params": params, "dataset_hash": ds.dataset_hash,
+                            "index_hash": r.index_hash(), "tuning": tuning, "splits": {}}
+    for split in splits:
+        qs = [q for q in ds.questions if q.split == split]
+        ranked = retrieve_all(r, [q.to_public() for q in qs], max(KS))
+        write_jsonl(out / split / "topk.jsonl",
+                    [{"question_id": qid, "method": r.name, "topk": hits}
+                     for qid, hits in sorted(ranked.items())])
+        res = run_methods(qs, ranked, corpus, ds.store, r.name, k, seed, learned=learned)
+        for name, v in res.items():
+            write_jsonl(out / split / "eval" / f"{name}_rows.jsonl", v["rows"])
+            write_jsonl(out / split / "selections" / f"{name}.jsonl",
+                        [to_dict(s) for _, s in sorted(v["selections"].items())])
+        by_split[split] = res
+        report["splits"][split] = {name: {"summary": v["summary"],
+                                          "paired_vs_top2_strict_success": v.get("paired_vs_top2_strict_success")}
+                                   for name, v in res.items()}
+    write_json(out / "report.json", report)
+    md = report_markdown(f"CHORD evaluation: {dataset_rel} / {r.name}",
+                         {"dataset_hash": ds.dataset_hash[:16], "retriever": r.name,
+                          "modality": r.modality, "candidate_k": k, "budget": 2,
+                          **{f"beta[{n}] (dev-tuned; dev numbers optimistic)": t["beta_tuned_on_dev"]
+                             for n, t in tuning.items()}}, by_split)
+    atomic_write_text(out / "report.md", md)
+    finalize_run(data_root, out_rel, "completed",
+                 metrics={s: {n: v["summary"]["metrics"] for n, v in res.items()}
+                          for s, res in by_split.items()})
+    print(md)
+    return 0

@@ -1,0 +1,12 @@
+# Offline synthetic ChartLake-Lite fixture (fictional entities; generated values).
+# 12 families x 3 entities = 100 charts; satisfies the Phase 1 "100 charts / 30+ questions" gate
+# without any download. Real World Bank ingest replaces `source: fixture` in the next phase.
+source: fixture
+dataset_name: chartlake_lite_fixture_v2   # v0: cross-split labels (builder 1); v1: builder 2; kept, not reused
+seed: 42
+n_families: 12
+n_entities: 3
+years: [2016, 2020]
+max_twins_per_chart: null     # null = full twin plan per template
+themes: [plain, grid, dark, mono]
+holdout_themes: [soft]        # reserved for a separate style-holdout suite
