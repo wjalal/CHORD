@@ -13,6 +13,14 @@ def test_parse_deplot_both_orientations_and_year_formats():
     assert m["series"]["Spain"] == {2016: 80.0, 2020: 80.5}
 
 
+def test_parse_deplot_skips_lone_axis_label_and_outer_pipes():
+    lone = "TITLE |  <0x0A> Year<0x0A>Year | Namibia | Morocco <0x0A> 2016 | 24.50 | 11.41 <0x0A> '20 | 19.1 | 12.1"
+    assert parse_deplot(lone)["series"] == {"Namibia": {2016: 24.5, 2020: 19.1}, "Morocco": {2016: 11.41, 2020: 12.1}}
+    vlm = "| TITLE | Male rate |\n| Year | Namibia |\n| 2016 | 21.8 |\n| 2020 | 22.5 |"
+    t = parse_deplot(vlm)
+    assert t["title"] == "Male rate" and t["series"] == {"Namibia": {2016: 21.8, 2020: 22.5}}
+
+
 def test_roles_and_units_from_visible_text():
     assert chart_role("Female unemployment rate (%)") == "female"
     assert chart_role("Average years of schooling among women") == "female"

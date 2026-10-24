@@ -31,6 +31,7 @@ PROMPT = ("Transcribe every piece of text that is visible in this chart image: t
 
 class VLMTranscriber:
     name = "qwen2.5vl3b_transcribe"
+    prompt = PROMPT
 
     def __init__(self, model_id: str = MODEL_ID, revision: str = "main", offline: bool = False,
                  max_new_tokens: int = 256):
@@ -51,12 +52,12 @@ class VLMTranscriber:
     def info(self) -> dict:
         return {"transcriber": self.name, "model_id": self.model_id, "revision": self.revision,
                 "license": LICENSES.get(self.model_id, "unknown: check the model card"),
-                "prompt_hash": stable_hash(PROMPT, 16),
+                "prompt_hash": stable_hash(self.prompt, 16),
                 "max_new_tokens": self.max_new_tokens, "decoding": "greedy",
                 "device": self.device}
 
     def transcribe(self, images: list[Image.Image]) -> list[str]:
-        messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": PROMPT}]}]
+        messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": self.prompt}]}]
         prompt = self.processor.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
         with self.torch.inference_mode():
             inputs = self.processor(text=[prompt] * len(images), images=images, padding=True,

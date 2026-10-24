@@ -91,3 +91,13 @@ def test_train_job_and_scorer(pair_data):
     other.manifest = {**other.manifest, "revision": "different"}
     with pytest.raises(IndexMismatchError):
         LearnedPairScorer(dr, "runs/pair_test", other, device="cpu")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA (map_location moves the RNG state)")
+def test_resume_on_cuda(pair_data, tmp_path):
+    _, _, _, data = pair_data
+    _, _, s1 = train_pair_model(data["train"], data["dev"], CFG, tmp_path / "c.pt", "cuda",
+                                log=lambda *_: None, max_steps=3)
+    _, _, s2 = train_pair_model(data["train"], data["dev"], CFG, tmp_path / "c.pt", "cuda",
+                                log=lambda *_: None)
+    assert (s1, s2) == ("interrupted", "completed")

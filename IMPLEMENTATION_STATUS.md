@@ -78,7 +78,8 @@ Details are in `reports/preliminary.md`. All numbers below are test-split, measu
 - **Stage A fine-tuning** (`compatibility/finetune.py`, `finetune-pair`). Trains the last 4 SigLIP2 layers jointly
   with the pair head.
   - OWID holdout: frozen 0.610 → **0.781 ± 0.057** (3 seeds).
-  - Multi-publisher CVD: **0.878** (seed 42).
+  - Multi-publisher, 3 seeds each (run on sg030 as sislam76): CVD 0.726 → **0.830 ± 0.084**; schooling
+    0.878 → **0.994 ± 0.004** (oracle 1.000). One seed per family under-trains (pair AUPRC about 0.73–0.77).
   - Each run takes about 30 min and peaks at 34–48 GB. Don't run two concurrently: one OOM was observed.
 - **DePlot derender-then-execute QA** (`retrieval/derender.py`, `evaluation/table_reader.py`, `derender`,
   `table-qa`). Answer accuracy finally tracks evidence validity:
@@ -90,6 +91,9 @@ Details are in `reports/preliminary.md`. All numbers below are test-split, measu
   - Hybrid (pair model + set transformer) at k = 20: **0.709** overall vs 0.655 for best-pair. On 3-chart questions
     it scores **0.21**, against 0.00 for every pairwise method and 0.43–0.49 for the oracle.
   - Neighbour expansion raises the oracle but not the learned model.
+  - **v3, entity-coverage features** (`EntityCoverage`, `train-set --coverage-ocr`; question-entity coverage from
+    chart OCR, plus role cues). On 3-chart questions the set model reaches **0.415** (oracle 0.434); overall
+    **0.762 ± 0.005** vs 0.709. Retrieval is now the limit.
 - **Bugs found and fixed this round:**
   - withheld charts leaked into pair labels via sampled topical negatives (caught by a new test);
   - non-minimal valid sets were preferred by the set oracle (minimality is now explicit);
@@ -209,3 +213,50 @@ requested measure term") and report learned compatibility against B1r and that b
   check, which exists, plus renderer support.
 - **Monthly data:** monthly series are not executable yet. They are labelled `ambiguous`, which is acceptable for now
   but is a taxonomy gap.
+
+## Round 4 (2026-10-23/24, autonomous on sg030 as sislam76): multi-publisher Stage A seeds, Stage B coverage, retrieval
+
+Details are in `reports/preliminary.md`. All numbers are test split, 3 seeds unless noted.
+
+- **Multi-publisher Stage A fine-tunes:**
+  - CVD held out: **0.830 ± 0.084**.
+  - Schooling held out: **0.994 ± 0.004**.
+  - One seed per family under-trains.
+- **Set model v3 with entity coverage** (`EntityCoverage`, `train-set --coverage-ocr`). Per-chart coverage of the
+  question's entity mentions comes from chart OCR, plus role cues. v1 bridge, k = 20: 3-chart 0.208 → **0.415**
+  (oracle 0.434), overall 0.709 → 0.762.
+  - Deeper BM25 pools: k = 30 → 0.785 / 3-chart 0.541; k = 40 → **0.809 / 0.635** (oracle 0.922 / 0.774).
+  - Image-neighbour expansion now helps too (0.774 / 0.472).
+  - **Pool-aware negatives** (`train-set --pool-sets 30`, `label_pool_sets`) are oracle-labelled gold-swap and
+    random subsets from each training question's BM25+OCR top-40 pool. At k = 40 the set model reaches
+    **0.832 ± 0.008 / 3-chart 0.673 ± 0.011** (v3 without them: 0.809 / 0.635).
+    On v2 they help more: k = 40 gives 0.768 → **0.817 ± 0.011** (3-chart 0.604 → 0.631). At v1 k = 50 the
+    set model reaches **0.843 / 0.717** (oracle 0.942 / 0.849).
+- **v2 bridge dataset** (`chartlake_lite_wdi_v2_bridge`, 196 lineages, 1.6× v1). Coverage lifts the set model from
+  0.577 to 0.721 at k = 20. It reaches 0.744 / 3-chart 0.521 at k = 30, and 0.768 / 0.604 at k = 40 (oracle
+  0.916 / 0.718).
+- **Answer-level Stage B** (derender-then-execute with same-role unions; `table-qa` now reports a 2-/3-chart
+  breakdown). Results below are v1 k = 40 after the parser fix.
+  - DePlot: learned 0.511 (3-chart **0.553**) vs oracle 0.563 (0.566) vs top-2 0.141 (0.019) vs gold 0.617.
+  - New Qwen2.5-VL-7B table extractor (`derender --kind vlm_table`, `VLMTableTranscriber`, DePlot's linearized
+    format): learned **0.542** (3-chart 0.566) vs oracle 0.583 vs gold **0.718**.
+  - Pool-trained selections answer no better than v3 (paired Δ ≈ −0.01, CI includes 0).
+- **Negative results:**
+  - Retrieval-side SigLIP2 contrastive training (`train-retriever`, `retrieval/train_dense.py`, RRF /
+    `--dense-extra` pools): test ceiling stays at 0.058, and deeper BM25 beats BM25 + dense at equal pool size.
+  - Per-entity query decomposition (`--retriever bm25_decomp`).
+  - Stage A fine-tuned embeddings for the set model.
+- **Bugs fixed:**
+  - Resuming a pair or set model on GPU crashed (the CPU RNG state was moved by `map_location`); a CUDA regression
+    test was added.
+  - Entity removal in decomposition was substring-based (now span-based).
+  - The `table-qa` baseline lookup didn't match the `evaluate-sets` method names.
+  - `parse_deplot` took DePlot's occasional lone "Year" line as the header and dropped the whole table. It also
+    mishandled outer pipes. Fixing it raised every answer-level number (gold 0.485 → 0.617), and all `table-qa`
+    runs were redone.
+- **Speed:** the oracle memoises role fits per store (about 2× faster), and the learned set scorer memoises across
+  the β sweep.
+- **Operations:**
+  - Every background job runs in tmux session `claude`, with queue scripts and logs in `runs/logs/`.
+  - 136 tests pass.
+

@@ -1,4 +1,5 @@
-"""Chart-to-table derendering from PIXELS with frozen DePlot (google/deplot, Pix2Struct).
+"""Chart-to-table derendering from PIXELS with frozen DePlot (google/deplot, Pix2Struct), or with a
+frozen Qwen2.5-VL prompted for the same linearized table (``VLMTableTranscriber``).
 
 Outputs are cached with the same resumable transcript machinery as OCR
 (``ocr_optional.transcribe_corpus`` / ``load_ocr``). ``parse_deplot`` turns DePlot's linearized
@@ -12,6 +13,7 @@ import re
 from pathlib import Path
 
 from chord.hashing import stable_hash
+from chord.retrieval.ocr_optional import VLMTranscriber
 
 MODEL_ID = "google/deplot"
 LICENSE = "apache-2.0"
@@ -51,6 +53,23 @@ class DeplotTranscriber:
         return self.processor.batch_decode(out, skip_special_tokens=True)
 
 
+TABLE_PROMPT = ("Extract the data table underlying this chart. Output only the table, one row per line, cells "
+                "separated by ' | '. The first line is 'TITLE | ' followed by the chart title (empty if none). "
+                "The second line is 'Year | ' followed by every legend entry, spelled exactly as in the legend. "
+                "Then write one line per year on the x-axis: the year, then each series' value read from the "
+                "chart as a plain number without units.")
+
+
+class VLMTableTranscriber(VLMTranscriber):
+    """Qwen2.5-VL chart-to-table in DePlot's linearized format, so ``parse_deplot`` reads it unchanged."""
+    name = "qwen2.5vl_table"
+    prompt = TABLE_PROMPT
+
+    def __init__(self, model_id: str = "Qwen/Qwen2.5-VL-7B-Instruct", revision: str = "main",
+                 offline: bool = False, max_new_tokens: int = 384):
+        super().__init__(model_id, revision=revision, offline=offline, max_new_tokens=max_new_tokens)
+
+
 def _year(cell: str) -> int | None:
     m = _YEAR.match(cell.strip())
     if not m:
@@ -66,12 +85,16 @@ def _number(cell: str) -> float | None:
 
 def parse_deplot(text: str) -> dict:
     """-> {"title": str, "series": {label: {year: value}}}. Unparseable cells are skipped."""
-    lines = [ln.strip() for ln in text.replace("<0x0A>", "\n").split("\n") if ln.strip()]
+    # outer pipes ("| Year | A |", common in VLM output) carry no cells
+    lines = [ln.strip().strip("|").strip() for ln in text.replace("<0x0A>", "\n").split("\n")]
+    lines = [ln for ln in lines if ln]
     title = ""
     if lines and lines[0].upper().startswith("TITLE"):
         title = lines[0].split("|", 1)[1].strip() if "|" in lines[0] else ""
         lines = lines[1:]
     rows = [[c.strip() for c in ln.split("|")] for ln in lines]
+    while rows and len(rows[0]) < 2:  # DePlot sometimes emits a lone axis label ("Year") before the header
+        rows = rows[1:]
     series: dict[str, dict[int, float]] = {}
     if not rows:
         return {"title": title, "series": series}

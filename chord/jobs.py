@@ -222,11 +222,14 @@ def run_train_pair(data_root: DataRoot, dataset_rel: str, index_rel: str, run_re
 def run_ocr(data_root: DataRoot, dataset_rel: str, run_rel: str, owner: str, *, model_id: str,
             batch_size: int = 8, shard_size: int = 32, max_shards: int | None = None,
             offline: bool = False, kind: str = "vlm") -> int:
-    """``kind="vlm"``: visible-text transcription; ``kind="deplot"``: chart-to-table derendering."""
+    """``kind="vlm"``: visible-text transcription; ``kind="deplot"`` / ``"vlm_table"``: chart-to-table
+    derendering with DePlot or a VLM."""
     from chord.retrieval.ocr_optional import VLMTranscriber, transcribe_corpus
 
     if kind == "deplot":
         from chord.retrieval.derender import DeplotTranscriber as VLMTranscriber  # noqa: N814
+    elif kind == "vlm_table":
+        from chord.retrieval.derender import VLMTableTranscriber as VLMTranscriber  # noqa: N814
 
     ds = load_dataset(data_root, dataset_rel)
     corpus = ds.store.public_corpus()
@@ -290,29 +293,81 @@ def run_finetune_pair(data_root: DataRoot, dataset_rel: str, index_rel: str, run
     return 0
 
 
+def run_train_retriever(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel: str, owner: str,
+                        cfg) -> int:
+    from chord.retrieval.train_dense import run_dense_training
+
+    ds = load_dataset(data_root, dataset_rel)
+    run_dir = data_root.path(run_rel)
+    if (run_dir / "run.json").exists() and read_json(run_dir / "run.json")["status"] == "completed":
+        print(f"{run_rel} already complete")
+        return 0
+    if not (run_dir / "run.json").exists():
+        create_run(data_root, run_rel, owner, {"dataset": dataset_rel, "base_index": index_rel,
+                                               "config": to_dict(cfg)}, ds.dataset_hash)
+    (run_dir / "logs").mkdir(parents=True, exist_ok=True)
+
+    def log(msg):
+        print(msg, flush=True)
+        with open(run_dir / "logs" / "train_retriever.log", "a", encoding="utf-8") as f:
+            f.write(msg + "\n")
+
+    res = run_dense_training(data_root, ds, index_rel, run_rel, cfg, log=log)
+    finalize_run(data_root, run_rel, "completed", metrics=res)
+    print(json.dumps(res["metrics"], indent=2))
+    return 0
+
+
 def run_train_set(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel: str, owner: str,
-                  cfg, *, device: str = "auto") -> int:
+                  cfg, *, device: str = "auto", coverage_ocr_rel: str | None = None) -> int:
     import torch
 
     from chord.compatibility.labels import load_index
-    from chord.compatibility.set_model import (LearnedSetScorer, _logits, _tensors, cached_labels,
-                                               SetFeaturizer, train_set_model)
+    from chord.compatibility.set_model import (EntityCoverage, LearnedSetScorer, _logits, _tensors,
+                                               cached_labels, SetFeaturizer, train_set_model)
     from chord.compatibility.train import pair_metrics, sigmoid
     from chord.retrieval.embed import load_chart_texts
 
     ds = load_dataset(data_root, dataset_rel)
     index = load_index(data_root, ds, index_rel)
     text_vecs = load_chart_texts(data_root, index_rel, index.ids) if cfg.use_ocr_text else None
-    feat = SetFeaturizer(index, text_vecs)
+    if cfg.coverage != (coverage_ocr_rel is not None):
+        raise ValueError("SetTrainConfig.coverage requires coverage_ocr_rel (and vice versa)")
+    coverage = None
+    if coverage_ocr_rel:
+        from chord.retrieval.ocr_optional import load_ocr
+
+        coverage = EntityCoverage(load_ocr(data_root, coverage_ocr_rel, ds.store.public_corpus()))
+    feat = SetFeaturizer(index, text_vecs, coverage)
     rows = {s: cached_labels(data_root, ds, s, 42, cfg.extra_negatives) for s in ("train", "dev", "test")}
     qtext = {q.question_id: q.question for q in ds.questions}
+    if cfg.pool_sets:
+        if coverage_ocr_rel is None:
+            raise ValueError("pool_sets needs --coverage-ocr (its OCR run drives the BM25+OCR pools)")
+        from chord.compatibility.set_model import label_pool_sets
+        from chord.io import read_jsonl, write_jsonl
+        from chord.retrieval.bm25 import OCRBM25Retriever
+
+        bm = OCRBM25Retriever(load_ocr(data_root, coverage_ocr_rel, ds.store.public_corpus())).fit_or_load(
+            ds.store.public_corpus())
+        for s in ("train", "dev"):  # test rows stay as-is (reported metrics comparable to v3)
+            path = data_root.path(f"runs/setlabels/{ds.dataset_hash[:16]}_{s}_pool{cfg.pool_k}x{cfg.pool_sets}.jsonl")
+            if path.exists():
+                extra = read_jsonl(path)
+            else:
+                pools = {q.question_id: [c for c, _ in bm.retrieve(q.question, cfg.pool_k)]
+                         for q in ds.questions if q.split == s}
+                extra = label_pool_sets(ds, s, pools, cfg.pool_sets, 42)
+                write_jsonl(path, extra)
+            print(f"{s}: +{len(extra)} pool sets ({sum(r['label'] for r in extra)} positive)")
+            rows[s] = rows[s] + extra
     run_dir = data_root.path(run_rel)
     if (run_dir / "run.json").exists() and read_json(run_dir / "run.json")["status"] == "completed":
         print(f"{run_rel} already complete")
         return 0
     if not (run_dir / "run.json").exists():
         create_run(data_root, run_rel, owner, {"dataset": dataset_rel, "index": index_rel,
-                                               "config": to_dict(cfg),
+                                               "config": to_dict(cfg), "coverage_ocr": coverage_ocr_rel,
                                                "n_sets": {s: len(r) for s, r in rows.items()}},
                    ds.dataset_hash)
     dev_ = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
@@ -333,9 +388,9 @@ def run_train_set(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel
     torch.save({"model": model.state_dict(), "model_config": model.config, "train_config": to_dict(cfg),
                 "temperature": temperature, "threshold": threshold, "index_rel": index_rel,
                 "index_charts": index.manifest["charts"], "revision": index.manifest["revision"],
-                "dataset_hash": ds.dataset_hash}, buf)
+                "dataset_hash": ds.dataset_hash, "coverage_ocr_rel": coverage_ocr_rel}, buf)
     atomic_write_bytes(run_dir / "set_model.pt", buf.getvalue())
-    LearnedSetScorer(data_root, run_rel, index, text_vecs, device=dev_)  # load check
+    LearnedSetScorer(data_root, run_rel, index, text_vecs, device=dev_, coverage=coverage)  # load check
     finalize_run(data_root, run_rel, "completed", metrics=metrics)
     print(json.dumps({s: {k: metrics[s]["overall"][k] for k in ("auroc", "auprc", "n", "positives")}
                       for s in rows}, indent=2))
@@ -345,14 +400,15 @@ def run_train_set(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel
 def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, ocr_rel: str,
                       set_models: list[str], pair_model: str | None, splits: list[str], k: int,
                       seed: int, owner: str, expand: tuple[int, int] | None = None,
-                      expand_index_rel: str | None = None) -> int:
+                      expand_index_rel: str | None = None, retriever: str = "bm25_ocr",
+                      dense_rel: str | None = None, dense_extra: int = 0) -> int:
     """Stage B evaluation on BM25+OCR pools: top-2, top-3, best learned pair, pairwise-mean set
     ablation, learned set model(s) and the oracle set ceiling. Set-model beta is tuned on dev."""
     import torch
 
     from chord.compatibility.labels import load_index
     from chord.compatibility.predict import LearnedPairScorer
-    from chord.compatibility.set_model import LearnedSetScorer
+    from chord.compatibility.set_model import EntityCoverage, LearnedSetScorer
     from chord.evaluation.evaluate import compare_methods, evaluate_method, summarize
     from chord.evaluation.run import BETAS, KS, report_markdown
     from chord.retrieval.base import retrieve_all
@@ -367,16 +423,33 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
         raise RunExistsError(f"{out_rel}/report.json exists")
     ds = load_dataset(data_root, dataset_rel)
     corpus = ds.store.public_corpus()
-    r = OCRBM25Retriever(load_ocr(data_root, ocr_rel, corpus)).fit_or_load(corpus)
+    ocr_texts = load_ocr(data_root, ocr_rel, corpus)
+    r = OCRBM25Retriever(ocr_texts).fit_or_load(corpus)
+    coverage = EntityCoverage(ocr_texts)
+    if retriever in ("bm25_decomp", "rrf_decomp"):
+        from chord.retrieval.fusion import EntityDecomposedRetriever
+
+        r = EntityDecomposedRetriever(r, coverage).fit_or_load(corpus)
+    if retriever in ("dense", "rrf", "rrf_decomp"):
+        from chord.retrieval.embed import CachedEmbeddingRetriever
+        from chord.retrieval.fusion import RRFRetriever
+
+        dense = CachedEmbeddingRetriever(data_root, dense_rel).fit_or_load(corpus)
+        dense.name = f"dense_{Path(dense_rel).name}"
+        r = dense if retriever == "dense" else RRFRetriever([r, dense]).fit_or_load(corpus)
     create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "ocr": ocr_rel, "set_models": set_models,
-                                           "pair_model": pair_model, "k": k}, ds.dataset_hash)
+                                           "pair_model": pair_model, "k": k, "retriever": retriever,
+                                           "dense_index": dense_rel, "dense_extra": dense_extra,
+                                           "expand": expand}, ds.dataset_hash)
     qmap = ds.questions_by_id()
     scorers = {}
     for m in set_models:
         ck = torch.load(data_root.path(f"{m}/set_model.pt"), map_location="cpu", weights_only=False)
         index = load_index(data_root, ds, ck["index_rel"])
         tv = load_chart_texts(data_root, ck["index_rel"], index.ids) if ck["model_config"]["text_dim"] else None
-        scorers[f"learned_{Path(m).name}"] = LearnedSetScorer(data_root, m, index, tv)
+        if ck["model_config"].get("cov_dim") and ck.get("coverage_ocr_rel") != ocr_rel:
+            raise RuntimeError(f"{m} coverage features came from {ck.get('coverage_ocr_rel')}, not {ocr_rel}")
+        scorers[f"learned_{Path(m).name}"] = LearnedSetScorer(data_root, m, index, tv, coverage=coverage)
     pair = LearnedPairScorer.from_run(data_root, pair_model, corpus) if pair_model else None
     if pair is not None:  # hybrid: pair model for pairs, set model for triples (beta tuned on dev)
         for name, sc in list(scorers.items()):
@@ -412,6 +485,23 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
                                 break
                 pools[s][qid] = top + [(cid, floor - 1e-6 * (n + 1)) for n, cid in enumerate(extra)]
         k_eff = k + seeds_n * per_seed
+    if dense_extra:
+        # Union pool: the first `dense_extra` trained-dense candidates not already in the pool are
+        # appended below it (public question text only); reported as a larger pool, like expansion.
+        from chord.retrieval.embed import CachedEmbeddingRetriever
+
+        dense = CachedEmbeddingRetriever(data_root, dense_rel).fit_or_load(corpus)
+        unioned = {}
+        for s, per_q in pools.items():
+            unioned[s] = {}
+            for qid, hits in per_q.items():
+                top = hits[:k_eff]
+                have = {c for c, _ in top}
+                floor = min(sc for _, sc in top) if top else 0.0
+                extra = [c for c, _ in dense.retrieve(qmap[qid].question, k_eff + 4 * dense_extra)
+                         if c not in have][:dense_extra]
+                unioned[s][qid] = top + [(c, floor - 1e-6 * (n + 1)) for n, c in enumerate(extra)]
+        pools, k_eff = unioned, k_eff + dense_extra
 
     def run(split, name, fn):
         qs = [q for q in ds.questions if q.split == split]
@@ -511,12 +601,13 @@ def run_table_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: 
             g = grade(res["answer"], q, labels) if res["answer"] else {
                 "raw": "", "parsed": None, "correct": False, "correct_lenient": False}
             rows.append({"question_id": q.question_id, "method": method, "answer_type": q.answer_type,
+                         "gold_size": len(q.gold_chart_ids),
                          "lineage_group": q.lineage_group, "roles": res["roles"],
                          "parsed_program": res["program"], "gold": q.gold_answer, **g})
         write_jsonl(out / f"{method}_rows.jsonl", rows)
         results[method] = rows
     groups = [r["lineage_group"] for r in results["gold_evidence"]]
-    base_name = next(m for m in methods if m.endswith("_top2"))
+    base_name = next(m for m in methods if m == "top2" or m.endswith("_top2"))  # evaluate-sets: "top2"
     report = {"split": split, "n_questions": len(qs), "methods": {}}
     for method, rows in results.items():
         e = {k: group_bootstrap([float(r[k]) for r in rows], groups, seed=seed)
@@ -524,6 +615,10 @@ def run_table_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: 
         e["by_answer_type"] = {t: sum(r["correct"] for r in rows if r["answer_type"] == t) /
                                max(1, sum(1 for r in rows if r["answer_type"] == t))
                                for t in ("entity", "measure", "number")}
+        sizes = sorted({r["gold_size"] for r in rows})
+        if len(sizes) > 1:  # Stage B: 2- vs 3-chart questions
+            e["by_gold_size"] = {str(n): sum(r["correct"] for r in rows if r["gold_size"] == n) /
+                                 sum(1 for r in rows if r["gold_size"] == n) for n in sizes}
         if method != base_name:
             e["paired_vs_top2_correct"] = paired_group_bootstrap(
                 {r["question_id"]: float(r["correct"]) for r in rows},
@@ -536,7 +631,8 @@ def run_table_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: 
         d = e.get("paired_vs_top2_correct")
         dd = f" Δ vs top-2 {d['mean']:+.3f} [{d['lo']:+.3f},{d['hi']:+.3f}]" if d else ""
         print(f"{m:66s} acc {e['correct']['mean']:.3f} lenient {e['correct_lenient']['mean']:.3f} "
-              f"{ {k: round(v, 2) for k, v in e['by_answer_type'].items()} }{dd}")
+              f"{ {k: round(v, 2) for k, v in e['by_answer_type'].items()} }{dd}"
+              + (f" by gold size { {k: round(v, 3) for k, v in e['by_gold_size'].items()} }" if "by_gold_size" in e else ""))
     return 0
 
 

@@ -6,6 +6,10 @@ of OCR text from that chart's pixels); a small transformer encoder with no posit
 cannot express complementary coverage (two partial charts that only jointly cover the entities);
 attention over the whole set can.
 
+Optional coverage features (``EntityCoverage``) give each chart token an explicit view of which
+of the question's entity mentions its OCR'd legend covers, plus female/male/total role cues, so the
+union over a set is easy to compute. They use only the question text and each chart's own OCR.
+
 Labels come from the set-level oracle on the training split only: every 2- and 3-subset of each
 question's in-lineage corpus pool, plus sampled wrong-entity substitutions from other lineages in
 the same split.
@@ -16,6 +20,7 @@ from __future__ import annotations
 import io
 import itertools
 import math
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -39,12 +44,12 @@ MAX_SET = 3
 
 class SetTransformer(nn.Module):
     def __init__(self, dim: int, text_dim: int = 0, d_model: int = 256, nhead: int = 4,
-                 layers: int = 2, dropout: float = 0.1, n_ops: int = len(OPS)):
+                 layers: int = 2, dropout: float = 0.1, n_ops: int = len(OPS), cov_dim: int = 0):
         super().__init__()
         self.config = {"dim": dim, "text_dim": text_dim, "d_model": d_model, "nhead": nhead,
-                       "layers": layers, "dropout": dropout, "n_ops": n_ops}
-        self.text_dim = text_dim
-        self.inp = nn.Linear(dim + text_dim, d_model)
+                       "layers": layers, "dropout": dropout, "n_ops": n_ops, "cov_dim": cov_dim}
+        self.text_dim = text_dim + cov_dim  # t carries [ocr-text embedding, coverage features]
+        self.inp = nn.Linear(dim + self.text_dim, d_model)
         self.qproj = nn.Linear(dim, d_model)
         self.op = nn.Embedding(n_ops, d_model)
         layer = nn.TransformerEncoderLayer(d_model, nhead, 4 * d_model, dropout, batch_first=True)
@@ -52,7 +57,7 @@ class SetTransformer(nn.Module):
         self.head = nn.Sequential(nn.Linear(d_model, d_model), nn.GELU(), nn.Linear(d_model, 1))
 
     def forward(self, q, x, t, pad, op):
-        """q (B,d); x (B,n,d); t (B,n,dt); pad (B,n) True = padding; op (B,)."""
+        """q (B,d); x (B,n,d); t (B,n,dt+dc); pad (B,n) True = padding; op (B,)."""
         tok = self.inp(torch.cat([x, t], dim=-1) if self.text_dim else x)
         cls = (self.qproj(q) + self.op(op)).unsqueeze(1)
         mask = torch.cat([torch.zeros_like(pad[:, :1]), pad], dim=1)
@@ -74,6 +79,65 @@ class SetTrainConfig:
     extra_negatives: int = 6
     use_ocr_text: bool = False
     grad_clip: float = 0.0   # 0 = off; v1 runs used 0
+    coverage: bool = False   # EntityCoverage features from an OCR run
+    pool_sets: int = 0       # extra oracle-labelled sets per question sampled from its BM25+OCR pool
+    pool_k: int = 40
+
+
+_ROLE = {"female": re.compile(r"\bfemale\b", re.I), "male": re.compile(r"\bmale\b", re.I),
+         "total": re.compile(r"\btotal\b", re.I)}
+_NOT_ENTITY = re.compile(r"\b(female|male|total|years?|rates?|ratio|index|percent|per|life|labou?r|"
+                         r"unemployment|birth|population|participation)\b|%|\d", re.I)
+
+
+class EntityCoverage:
+    """Per-chart coverage of the question's entity mentions, from public text only.
+
+    The gazetteer is every OCR line in the corpus that looks like a legend entry (no measure words,
+    digits or units). A question's slots are its non-overlapping longest gazetteer matches, in order
+    of appearance (at most ``SLOTS``). Each chart gets [covers slot i for i < SLOTS, n_slots/SLOTS,
+    fraction of the chart's legend entries that are question slots, female, male, total]."""
+
+    SLOTS = 4
+    DIM = SLOTS + 5
+
+    def __init__(self, ocr_texts: dict[str, str]):
+        self.lines = {cid: {ln.strip() for ln in txt.splitlines() if self._entity_like(ln.strip())}
+                      for cid, txt in ocr_texts.items()}
+        self.roles = {cid: [float(bool(r.search(txt))) for r in _ROLE.values()]
+                      for cid, txt in ocr_texts.items()}
+        names = sorted({n for v in self.lines.values() for n in v}, key=lambda n: (-len(n), n))
+        self._names = [(n, re.compile(r"(?<!\w)" + re.escape(n) + r"(?!\w)")) for n in names]
+        self._slot_cache: dict[str, list[tuple[int, int, str]]] = {}
+
+    @staticmethod
+    def _entity_like(line: str) -> bool:
+        return 3 <= len(line) <= 48 and any(ch.isalpha() for ch in line) and not _NOT_ENTITY.search(line)
+
+    def slot_spans(self, question: str) -> list[tuple[int, int, str]]:
+        """Non-overlapping (start, end, name) gazetteer matches in order of appearance."""
+        if question not in self._slot_cache:
+            found = []
+            for name, pat in self._names:  # longest first: "Equatorial Guinea" before "Guinea"
+                for m in pat.finditer(question):
+                    if all(m.end() <= a or m.start() >= b for a, b, _ in found):
+                        found.append((m.start(), m.end(), name))
+            self._slot_cache[question] = sorted(found)[: self.SLOTS]
+        return self._slot_cache[question]
+
+    def slots(self, question: str) -> list[str]:
+        return [n for _, _, n in self.slot_spans(question)]
+
+    def vector(self, question: str, chart_id: str) -> np.ndarray:
+        sl = self.slots(question)
+        legend = self.lines.get(chart_id, set())
+        v = np.zeros(self.DIM, np.float32)
+        for i, n in enumerate(sl):
+            v[i] = float(n in legend)
+        v[self.SLOTS] = len(sl) / self.SLOTS
+        v[self.SLOTS + 1] = len(legend & set(sl)) / len(legend) if legend else 0.0
+        v[self.SLOTS + 2:] = self.roles.get(chart_id, [0.0, 0.0, 0.0])
+        return v
 
 
 def label_sets(ds, split: str, seed: int, extra_negatives: int = 6) -> list[dict]:
@@ -116,6 +180,54 @@ def label_sets(ds, split: str, seed: int, extra_negatives: int = 6) -> list[dict
     return out
 
 
+def _label_row(q, s: list[str], kind: str, store, status_cache: dict) -> dict | None:
+    """Oracle label for one candidate set; positives are MINIMAL valid sets."""
+    key = tuple(sorted(s))
+    if key not in status_cache:
+        status_cache[key] = validate_evidence_set(q, list(key), store)
+    v = status_cache[key]
+    if v.status == "ambiguous":
+        return None
+    valid = v.status == "valid"
+    if valid and len(s) > 2 and any(
+            validate_evidence_set(q, list(sub), store).status == "valid"
+            for sub in itertools.combinations(key, len(key) - 1)):
+        valid, kind = False, "non_minimal"
+    return {"question_id": q.question_id, "charts": list(key), "label": int(valid), "size": len(s),
+            "kind": kind, "reasons": v.reason_codes, "is_gold": list(key) == sorted(q.gold_chart_ids),
+            "gold_size": len(q.gold_chart_ids), "lineage_group": q.lineage_group}
+
+
+def label_pool_sets(ds, split: str, pools: dict[str, list[str]], n_sets: int, seed: int) -> list[dict]:
+    """Retrieval-pool negatives (and the occasional positive): per question, half gold-with-one-swap sets
+    (the swapped-in chart drawn from the question's retrieved pool) and half random 2-/3-subsets of
+    the pool, all labelled by the set oracle. Pools come from a public retriever over question text;
+    ``split`` must be a training/validation split."""
+    store, out = ds.store, []
+    for q in (q for q in ds.questions if q.split == split):
+        pool = [c for c in pools.get(q.question_id, []) if c not in q.gold_chart_ids]
+        if len(pool) < 3:
+            continue
+        rng = np.random.default_rng(int(stable_hash([seed, q.question_id, "poolsets"], 8), 16))
+        cache, seen = {}, set()
+        for i in range(n_sets):
+            if i % 2 == 0:
+                g = list(q.gold_chart_ids)
+                g[int(rng.integers(len(g)))] = pool[int(rng.integers(len(pool)))]
+                s, kind = g, "pool_swap"
+            else:
+                size = 2 + int(rng.integers(2))
+                s, kind = [pool[j] for j in rng.choice(len(pool), size, replace=False)], "pool_random"
+            key = tuple(sorted(s))
+            if len(set(s)) != len(s) or key in seen:
+                continue
+            seen.add(key)
+            row = _label_row(q, s, kind, store, cache)
+            if row is not None:
+                out.append(row)
+    return out
+
+
 def cached_labels(data_root, ds, split: str, seed: int, extra_negatives: int) -> list[dict]:
     path = data_root.path(f"runs/setlabels/{ds.dataset_hash[:16]}_{split}_s{seed}_n{extra_negatives}.jsonl")
     if path.exists():
@@ -128,23 +240,28 @@ def cached_labels(data_root, ds, split: str, seed: int, extra_negatives: int) ->
 class SetFeaturizer:
     """Public inputs only: cached pixel / OCR-text embeddings and question-text embeddings."""
 
-    def __init__(self, index: CachedEmbeddingRetriever, text_vecs: np.ndarray | None):
+    def __init__(self, index: CachedEmbeddingRetriever, text_vecs: np.ndarray | None,
+                 coverage: EntityCoverage | None = None):
         self.emb = dict(zip(index.ids, index.emb))
         self.text = dict(zip(index.ids, text_vecs)) if text_vecs is not None else None
+        self.coverage = coverage
         self.queries = index.queries
         self.dim = index.emb.shape[1]
         self.text_dim = text_vecs.shape[1] if text_vecs is not None else 0
+        self.cov_dim = EntityCoverage.DIM if coverage is not None else 0
 
     def batch(self, question_texts: list[str], sets: list[list[str]], ops: list[str]):
         n = len(sets)
         x = np.zeros((n, MAX_SET, self.dim), np.float32)
-        t = np.zeros((n, MAX_SET, self.text_dim), np.float32)
+        t = np.zeros((n, MAX_SET, self.text_dim + self.cov_dim), np.float32)
         pad = np.ones((n, MAX_SET), bool)
         for i, s in enumerate(sets):
             for j, c in enumerate(s):
                 x[i, j] = self.emb[c]
                 if self.text is not None:
-                    t[i, j] = self.text[c]
+                    t[i, j, :self.text_dim] = self.text[c]
+                if self.coverage is not None:
+                    t[i, j, self.text_dim:] = self.coverage.vector(question_texts[i], c)
                 pad[i, j] = False
         q = np.stack([self.queries[text_key(qt)] for qt in question_texts]).astype(np.float32)
         op = np.array([OPS.get(o, OPS["unknown"]) for o in ops], np.int64)
@@ -171,7 +288,7 @@ def train_set_model(feat: SetFeaturizer, rows: dict, qtext: dict, cfg: SetTrainC
     """rows: {"train": [...], "dev": [...]}. Per-epoch atomic checkpoints; resumes from ``ckpt``."""
     seed_everything(cfg.seed)
     model = SetTransformer(feat.dim, feat.text_dim, cfg.d_model, layers=cfg.layers,
-                           dropout=cfg.dropout).to(device)
+                           dropout=cfg.dropout, cov_dim=feat.cov_dim).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     state = {"epoch": 0, "best": -1.0, "best_epoch": None, "best_model": None, "bad": 0, "history": []}
     if ckpt.exists():
@@ -181,9 +298,9 @@ def train_set_model(feat: SetFeaturizer, rows: dict, qtext: dict, cfg: SetTrainC
         model.load_state_dict(ck["model"])
         opt.load_state_dict(ck["optimizer"])
         state = ck["state"]
-        torch.set_rng_state(ck["rng_cpu"])
+        torch.set_rng_state(ck["rng_cpu"].cpu())  # map_location may have moved it
         if ck["rng_cuda"] is not None and torch.cuda.is_available():
-            torch.cuda.set_rng_state_all(ck["rng_cuda"])
+            torch.cuda.set_rng_state_all([s.cpu() for s in ck["rng_cuda"]])
     tr, dv = _tensors(feat, rows["train"], qtext, device), _tensors(feat, rows["dev"], qtext, device)
     y = tr[5]
     cells = {}
@@ -233,7 +350,8 @@ class LearnedSetScorer:
     uses_private_provenance = False
 
     def __init__(self, data_root, model_rel: str, index: CachedEmbeddingRetriever, text_vecs,
-                 device: str = "auto", name: str | None = None):
+                 device: str = "auto", name: str | None = None,
+                 coverage: EntityCoverage | None = None):
         self.device = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
         ck = torch.load(data_root.path(f"{model_rel}/set_model.pt"), map_location=self.device, weights_only=False)
         if ck["index_charts"] != index.manifest["charts"] or ck["revision"] != index.manifest["revision"]:
@@ -241,14 +359,21 @@ class LearnedSetScorer:
         self.model = SetTransformer(**ck["model_config"]).to(self.device).eval()
         self.model.load_state_dict(ck["model"])
         self.temperature = float(ck["temperature"])
-        self.feat = SetFeaturizer(index, text_vecs if ck["model_config"]["text_dim"] else None)
+        if ck["model_config"].get("cov_dim") and coverage is None:
+            raise RuntimeError(f"{model_rel} needs EntityCoverage (OCR run {ck.get('coverage_ocr_rel')})")
+        self.feat = SetFeaturizer(index, text_vecs if ck["model_config"]["text_dim"] else None,
+                                  coverage if ck["model_config"].get("cov_dim") else None)
         self.name = name or f"learned_{Path(model_rel).name}"
+        self._memo: dict = {}  # (question, op, sets) -> probs; the beta sweep re-scores identical pools
 
     @torch.no_grad()
     def score_sets(self, question: PublicQuestion, operation: str, sets) -> list[float]:
         if type(question) is not PublicQuestion:
             raise TypeError("LearnedSetScorer accepts only PublicQuestion")
-        q, x, t, pad, op = self.feat.batch([question.question] * len(sets), [list(s) for s in sets],
-                                           [operation] * len(sets))
-        args = [torch.from_numpy(a).to(self.device) for a in (q, x, t, pad, op)]
-        return torch.sigmoid(self.model(*args) / self.temperature).cpu().tolist()
+        key = (question.question, operation, tuple(tuple(s) for s in sets))
+        if key not in self._memo:
+            q, x, t, pad, op = self.feat.batch([question.question] * len(sets), [list(s) for s in sets],
+                                               [operation] * len(sets))
+            args = [torch.from_numpy(a).to(self.device) for a in (q, x, t, pad, op)]
+            self._memo[key] = torch.sigmoid(self.model(*args) / self.temperature).cpu().tolist()
+        return list(self._memo[key])

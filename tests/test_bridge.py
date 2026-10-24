@@ -90,3 +90,24 @@ def test_union_with_conflicting_values_is_invalid(families):
     bad["value"] = bad["value"] + 5.0                       # ...with different values
     store._tables[p1] = bad
     assert "conflicting_values" in validate_evidence_set(q, [a, p0, p1], store).reason_codes
+
+
+def test_pool_sets_are_oracle_labelled_and_deterministic(families):
+    from types import SimpleNamespace
+
+    from chord.compatibility.set_model import label_pool_sets
+
+    fam, store, orig, _ = _bridge(families)
+    qs, _, _ = generate_family_questions(fam, "train", orig, store, seed=42)
+    ds = SimpleNamespace(store=store, questions=qs)
+    corpus = [c for c, ch in store.charts.items() if ch.in_corpus]
+    pools = {q.question_id: corpus for q in qs}
+    rows = label_pool_sets(ds, "train", pools, 8, seed=7)
+    assert rows == label_pool_sets(ds, "train", pools, 8, seed=7)
+    assert {r["kind"] for r in rows} <= {"pool_swap", "pool_random", "non_minimal"}
+    qmap = {q.question_id: q for q in qs}
+    for r in rows:
+        assert orig["b"] not in r["charts"] and len(set(r["charts"])) == len(r["charts"])
+        v = validate_evidence_set(qmap[r["question_id"]], r["charts"], store).status
+        assert r["label"] == 0 or v == "valid"
+    assert any(r["label"] == 0 for r in rows)

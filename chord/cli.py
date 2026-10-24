@@ -227,7 +227,7 @@ def cmd_ocr(args) -> int:
     from chord.jobs import run_ocr
 
     kind = getattr(args, "kind", "vlm")
-    model = args.model_id if kind == "vlm" else "google/deplot"
+    model = args.model_id or ("google/deplot" if kind == "deplot" else "Qwen/Qwen2.5-VL-7B-Instruct")
     return run_ocr(dr, args.dataset, args.output_dir, args.owner, model_id=model,
                    batch_size=args.batch_size, shard_size=args.shard_size,
                    max_shards=args.max_shards, offline=args.offline, kind=kind)
@@ -249,9 +249,10 @@ def cmd_train_set(args) -> int:
     from chord.jobs import run_train_set
 
     cfg = SetTrainConfig(seed=args.seed, use_ocr_text=args.use_ocr_text, max_epochs=args.max_epochs,
-                         lr=args.lr, patience=args.patience, grad_clip=args.grad_clip)
+                         lr=args.lr, patience=args.patience, grad_clip=args.grad_clip,
+                         coverage=args.coverage_ocr is not None, pool_sets=args.pool_sets)
     return run_train_set(dr, args.dataset, args.index, args.output_dir, args.owner, cfg,
-                         device=args.device)
+                         device=args.device, coverage_ocr_rel=args.coverage_ocr)
 
 
 def cmd_evaluate_sets(args) -> int:
@@ -262,7 +263,20 @@ def cmd_evaluate_sets(args) -> int:
     return run_evaluate_sets(dr, args.dataset, args.output_dir, ocr_rel=args.ocr,
                              set_models=args.set_model or [], pair_model=args.pair_model,
                              splits=args.splits, k=args.k, seed=args.seed, owner=args.owner,
-                             expand=expand, expand_index_rel=args.expand_index)
+                             expand=expand, expand_index_rel=args.expand_index,
+                             retriever=args.retriever, dense_rel=args.dense_index,
+                             dense_extra=args.dense_extra)
+
+
+def cmd_train_retriever(args) -> int:
+    dr = _open(args)
+    from chord.jobs import run_train_retriever
+    from chord.retrieval.train_dense import DenseTrainConfig
+
+    cfg = DenseTrainConfig(n_vision_layers=args.n_vision_layers, n_text_layers=args.n_text_layers, lr=args.lr,
+                           questions_per_step=args.questions_per_step, max_epochs=args.max_epochs,
+                           seed=args.seed)
+    return run_train_retriever(dr, args.dataset, args.index, args.output_dir, args.owner, cfg)
 
 
 def cmd_table_qa(args) -> int:
@@ -461,7 +475,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--shard-size", type=int, default=64)
     s.add_argument("--max-shards", type=int, default=None)
     s.add_argument("--offline", action="store_true")
-    s.set_defaults(fn=cmd_ocr, kind="deplot", model_id="google/deplot")
+    s.add_argument("--kind", choices=["deplot", "vlm_table"], default="deplot",
+                   help="vlm_table: a Qwen2.5-VL prompted for the same linearized table")
+    s.add_argument("--model-id", default=None, help="default: google/deplot or Qwen2.5-VL-7B (vlm_table)")
+    s.set_defaults(fn=cmd_ocr)
 
     s = sub.add_parser("finetune-pair", help="Stage A: partially fine-tune SigLIP2 with the pair head")
     _add_storage(s)
@@ -487,6 +504,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--patience", type=int, default=6)
     s.add_argument("--grad-clip", type=float, default=0.0)
     s.add_argument("--use-ocr-text", action="store_true")
+    s.add_argument("--coverage-ocr", default=None,
+                   help="ocr run dir: add question-entity coverage features from chart OCR text")
+    s.add_argument("--pool-sets", type=int, default=0,
+                   help="extra oracle-labelled sets per question from its BM25+OCR top-40 pool")
     s.add_argument("--device", default="auto")
     s.set_defaults(fn=cmd_train_set)
 
@@ -504,7 +525,27 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--expand", default=None,
                    help="SEEDSxPER, e.g. 5x2: add image-neighbours of the top SEEDS candidates")
     s.add_argument("--expand-index", default=None, help="encode run used for neighbour search")
+    s.add_argument("--retriever", choices=["bm25_ocr", "bm25_decomp", "dense", "rrf", "rrf_decomp"],
+                   default="bm25_ocr", help="candidate pools: BM25+OCR, per-entity decomposed BM25, a trained "
+                   "dense index, or RRF fusion of (decomposed) BM25 with dense")
+    s.add_argument("--dense-index", default=None, help="encode run from train-retriever")
+    s.add_argument("--dense-extra", type=int, default=0,
+                   help="append this many new --dense-index candidates below the pool (union pool)")
     s.set_defaults(fn=cmd_evaluate_sets)
+
+    s = sub.add_parser("train-retriever", help="contrastive retrieval fine-tuning of SigLIP2 (top layers)")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--index", required=True, help="frozen base encode run")
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--n-vision-layers", type=int, default=4)
+    s.add_argument("--n-text-layers", type=int, default=4)
+    s.add_argument("--lr", type=float, default=1e-5)
+    s.add_argument("--questions-per-step", type=int, default=16)
+    s.add_argument("--max-epochs", type=int, default=8)
+    s.set_defaults(fn=cmd_train_retriever)
 
     s = sub.add_parser("table-qa", help="derender-then-execute reader on each method's selections")
     _add_storage(s)

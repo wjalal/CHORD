@@ -195,6 +195,59 @@ def v1_figure(runs: Path, out: Path) -> dict:
     return data
 
 
+STAGEB_POOLS = {20: "evalsets_cov_bridge_k20", 30: "evalsets_cov_bridge_k30", 40: "evalsets_cov_bridge_k40"}
+
+
+def stageb_pool_figure(runs: Path, out: Path) -> dict:
+    """v1 bridge test: strict success vs BM25+OCR pool size, v3 set model (3 seeds) vs oracle ceiling."""
+    data = {"k": [], "panels": {}}
+    panels = [("3", "3-chart questions (n=53)"), ("2", "2-chart questions (n=153)"), (None, "All questions (n=206)")]
+    for k, tag in STAGEB_POOLS.items():
+        t = json.loads((runs / tag / "report.json").read_text())["splits"]["test"]
+        data["k"].append(k)
+        for size, _ in panels:
+            def val(m):
+                sm = t[m]["summary"]
+                return sm["by_gold_size"][size]["strict_composable_success"]["mean"] if size else \
+                    sm["metrics"]["strict_composable_success"]["mean"]
+            seeds = [val(m) for m in t if m.startswith("learned_setcov_")]
+            p = data["panels"].setdefault(str(size), {"learned_mean": [], "learned_min": [], "learned_max": [],
+                                                       "oracle": [], "top2": []})
+            p["learned_mean"].append(st.mean(seeds))
+            p["learned_min"].append(min(seeds))
+            p["learned_max"].append(max(seeds))
+            p["oracle"].append(val("oracle_set_UPPER_BOUND"))
+            p["top2"].append(val("top2"))
+    fig, axes = plt.subplots(1, 3, figsize=(10.5, 3.6), dpi=150, facecolor=SURFACE, sharey=True)
+    xs = data["k"]
+    for ax, (size, title) in zip(axes, panels):
+        p = data["panels"][str(size)]
+        _style(ax)
+        ax.plot(xs, p["oracle"], color=INK2, linestyle=(0, (4, 3)), linewidth=1.5)
+        ax.annotate("oracle ceiling", (xs[-1], p["oracle"][-1]), xytext=(-4, 6), textcoords="offset points",
+                    fontsize=8, color=INK2, ha="right")
+        ax.fill_between(xs, p["learned_min"], p["learned_max"], color=SLOTS[0], alpha=0.12, linewidth=0)
+        ax.plot(xs, p["learned_mean"], color=SLOTS[0], linewidth=2, marker="o", markersize=6,
+                markeredgecolor=SURFACE, markeredgewidth=1.5, label="Set model v3 (+coverage), 3 seeds")
+        ax.plot(xs, p["top2"], color=SLOTS[1], linewidth=2, marker="s", markersize=6,
+                markeredgecolor=SURFACE, markeredgewidth=1.5, label="Independent top-2")
+        ax.annotate(f"{p['learned_mean'][-1]:.2f}", (xs[-1], p["learned_mean"][-1]), xytext=(6, -3),
+                    textcoords="offset points", fontsize=8, color=INK)
+        ax.set_xticks(xs)
+        ax.set_xlim(17, 44)
+        ax.set_ylim(0, 1.0)
+        ax.set_title(title, fontsize=9, color=INK, loc="left")
+        ax.set_xlabel("BM25+OCR candidate pool size k", color=INK, fontsize=9)
+    axes[0].set_ylabel("Strict composable success (test)", color=INK, fontsize=9)
+    axes[0].legend(frameon=False, fontsize=8, loc="upper left", labelcolor=INK)
+    fig.suptitle("Stage B (v1 bridge): adaptive 2–3 chart selection gains with pool depth", fontsize=10,
+                 color=INK, x=0.01, ha="left")
+    fig.tight_layout()
+    fig.savefig(out, facecolor=SURFACE)
+    plt.close(fig)
+    return data
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-root", required=True)
@@ -210,6 +263,9 @@ def main() -> None:
     if all((runs / t / "report.json").exists() for t in V1_RUNS.values()):
         d = v1_figure(runs, figs / "v1_headline_test.png")
         (figs / "v1_headline_test.json").write_text(json.dumps(d, indent=2))
+    if all((runs / t / "report.json").exists() for t in STAGEB_POOLS.values()):
+        d = stageb_pool_figure(runs, figs / "stageb_pool_depth_test.png")
+        (figs / "stageb_pool_depth_test.json").write_text(json.dumps(d, indent=2))
     print(f"wrote figures to {figs}")
 
 

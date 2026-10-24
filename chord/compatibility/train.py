@@ -136,9 +136,9 @@ def train_pair_model(train: PairData, dev: PairData, cfg: TrainConfig, ckpt_path
         model.load_state_dict(ck["model"])
         opt.load_state_dict(ck["optimizer"])
         state = ck["state"]
-        torch.set_rng_state(ck["rng_cpu"])
+        torch.set_rng_state(ck["rng_cpu"].cpu())  # map_location may have moved it
         if ck["rng_cuda"] is not None and torch.cuda.is_available():
-            torch.cuda.set_rng_state_all(ck["rng_cuda"])
+            torch.cuda.set_rng_state_all([s.cpu() for s in ck["rng_cuda"]])
         log(f"resumed from step {state['step']} (epoch {state['epoch']}, batch {state['batch']})")
     if state["bad_epochs"] >= cfg.patience or state["epoch"] >= cfg.max_epochs:
         model.load_state_dict(state["best_model"])

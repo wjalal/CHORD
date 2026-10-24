@@ -9,6 +9,7 @@ relative-change trend question and invalid for a level difference.
 from __future__ import annotations
 
 import itertools
+import weakref
 from typing import Iterable
 
 import pandas as pd
@@ -33,6 +34,18 @@ def _role_fit(table: pd.DataFrame, measure_id: str) -> tuple[bool, str | None]:
     if any(is_per_capita_vs_absolute(d, want.dimension) for d in dims):
         return False, "per_capita_vs_absolute_no_denominator"
     return False, "incommensurate_units"
+
+
+_ROLE_FIT_CACHE: "weakref.WeakKeyDictionary[ProvenanceStore, dict]" = weakref.WeakKeyDictionary()
+
+
+def _store_role_fit(store: ProvenanceStore, chart_id: str, measure_id: str) -> tuple[bool, str | None]:
+    """``_role_fit`` memoised per store: a pure function of the chart's (immutable) table."""
+    cache = _ROLE_FIT_CACHE.setdefault(store, {})
+    key = (chart_id, measure_id)
+    if key not in cache:
+        cache[key] = _role_fit(store.table(chart_id), measure_id)
+    return cache[key]
 
 
 def _required_points(question: QuestionRecord) -> tuple[list[str], list[int]]:
@@ -159,8 +172,7 @@ def validate_evidence_set(question: QuestionRecord, chart_ids: list[str],
     members: dict[str, list[str]] = {"a": [], "b": []}
     reasons: set[str] = set()
     for c in chart_ids:
-        t = store.table(c)
-        (fa, wa), (fb, wb) = _role_fit(t, ma), _role_fit(t, mb)
+        (fa, wa), (fb, wb) = _store_role_fit(store, c, ma), _store_role_fit(store, c, mb)
         if fa or fb:
             members["a" if fa else "b"].append(c)
             continue
