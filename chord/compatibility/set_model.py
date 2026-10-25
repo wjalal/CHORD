@@ -84,9 +84,11 @@ class SetTrainConfig:
     pool_k: int = 40
 
 
-_ROLE = {"female": re.compile(r"\bfemale\b", re.I), "male": re.compile(r"\bmale\b", re.I),
+# Role words cover both publishers' vocabularies: World Bank titles say "female"/"male", OWID titles
+# "women"/"men". WDI OCR contains neither "women" nor "men", so WDI features are unchanged by the synonyms.
+_ROLE = {"female": re.compile(r"\b(female|women|woman)\b", re.I), "male": re.compile(r"\b(male|men)\b", re.I),
          "total": re.compile(r"\btotal\b", re.I)}
-_NOT_ENTITY = re.compile(r"\b(female|male|total|years?|rates?|ratio|index|percent|per|life|labou?r|"
+_NOT_ENTITY = re.compile(r"\b(female|male|women|woman|men|total|years?|rates?|ratio|index|percent|per|life|labou?r|"
                          r"unemployment|birth|population|participation)\b|%|\d", re.I)
 
 
@@ -202,10 +204,12 @@ def label_pool_sets(ds, split: str, pools: dict[str, list[str]], n_sets: int, se
     """Retrieval-pool negatives (and the occasional positive): per question, half gold-with-one-swap sets
     (the swapped-in chart drawn from the question's retrieved pool) and half random 2-/3-subsets of
     the pool, all labelled by the set oracle. Pools come from a public retriever over question text;
-    ``split`` must be a training/validation split."""
+    ``split`` must be a training/validation split. Pool charts from any other split are dropped, so
+    test-lineage images never enter training sets, not even as negatives."""
     store, out = ds.store, []
     for q in (q for q in ds.questions if q.split == split):
-        pool = [c for c in pools.get(q.question_id, []) if c not in q.gold_chart_ids]
+        pool = [c for c in pools.get(q.question_id, [])
+                if c not in q.gold_chart_ids and store.chart(c).split == split]
         if len(pool) < 3:
             continue
         rng = np.random.default_rng(int(stable_hash([seed, q.question_id, "poolsets"], 8), 16))
@@ -266,6 +270,26 @@ class SetFeaturizer:
         q = np.stack([self.queries[text_key(qt)] for qt in question_texts]).astype(np.float32)
         op = np.array([OPS.get(o, OPS["unknown"]) for o in ops], np.int64)
         return q, x, t, pad, op
+
+    def batch_one_question(self, question_text: str, sets: list[tuple[str, ...]], op_name: str):
+        """``batch`` for many sets of one question, vectorised: per-chart features are built once
+        and gathered. Returns the same arrays as ``batch([question_text] * n, sets, [op_name] * n)``."""
+        charts = sorted({c for st in sets for c in st})
+        col = {c: i + 1 for i, c in enumerate(charts)}  # row 0 is the all-zero pad row
+        e = np.zeros((len(charts) + 1, self.dim), np.float32)
+        t = np.zeros((len(charts) + 1, self.text_dim + self.cov_dim), np.float32)
+        for c, i in col.items():
+            e[i] = self.emb[c]
+            if self.text is not None:
+                t[i, :self.text_dim] = self.text[c]
+            if self.coverage is not None:
+                t[i, self.text_dim:] = self.coverage.vector(question_text, c)
+        idx = np.zeros((len(sets), MAX_SET), np.int64)
+        for i, st in enumerate(sets):
+            idx[i, :len(st)] = [col[c] for c in st]
+        q = np.repeat(self.queries[text_key(question_text)][None].astype(np.float32), len(sets), axis=0)
+        op = np.full(len(sets), OPS.get(op_name, OPS["unknown"]), np.int64)
+        return q, e[idx], t[idx], idx == 0, op
 
 
 def _tensors(feat: SetFeaturizer, rows, qtext: dict, device):
@@ -372,8 +396,7 @@ class LearnedSetScorer:
             raise TypeError("LearnedSetScorer accepts only PublicQuestion")
         key = (question.question, operation, tuple(tuple(s) for s in sets))
         if key not in self._memo:
-            q, x, t, pad, op = self.feat.batch([question.question] * len(sets), [list(s) for s in sets],
-                                               [operation] * len(sets))
-            args = [torch.from_numpy(a).to(self.device) for a in (q, x, t, pad, op)]
+            arrays = self.feat.batch_one_question(question.question, sets, operation)
+            args = [torch.from_numpy(a).to(self.device) for a in arrays]
             self._memo[key] = torch.sigmoid(self.model(*args) / self.temperature).cpu().tolist()
         return list(self._memo[key])

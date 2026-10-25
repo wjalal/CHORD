@@ -46,3 +46,31 @@ def test_answer_end_to_end_and_unanswerable_evidence():
     assert ok["answer"] == "spain" and ok["roles"] == ["female", "male"]  # 5.5 vs 3.8
     same = answer(q, [FEMALE, FEMALE], ["Female life expectancy", "Female life expectancy"])
     assert same["answer"] == ""  # two charts of one measure cannot answer
+
+
+def test_merge_tables_averages_shared_cells_and_keeps_the_rest():
+    from chord.retrieval.derender import merge_tables
+
+    vlm = "| TITLE | Female rate |\n| Year | Namibia | Chad |\n| 2016 | 20.0 | 5.0 |\n| 2020 | 22.0 | 6.0 |"
+    dep = "TITLE | <0x0A>Year | namibia | Niger<0x0A>2016 | 21.0 | 1.0<0x0A>2018 | 23.0 | 2.0"
+    t = parse_deplot(merge_tables(vlm, dep))
+    assert t["title"] == "Female rate"
+    assert t["series"]["Namibia"] == {2016: 20.5, 2018: 23.0, 2020: 22.0}
+    assert t["series"]["Chad"] == {2016: 5.0, 2020: 6.0} and t["series"]["Niger"] == {2016: 1.0, 2018: 2.0}
+
+
+def test_vlm_table_variants_get_their_own_cache_key_and_base_keeps_its_own():
+    from chord.retrieval.derender import TABLE_PROMPTS, VLMTableTranscriber
+    from chord.retrieval.ocr_optional import cache_key
+
+    def make(variant, scale):  # no model load: only the fields info() reads
+        t = VLMTableTranscriber.__new__(VLMTableTranscriber)
+        t.model_id, t.revision, t.max_new_tokens, t.device = "Qwen/Qwen2.5-VL-7B-Instruct", "abc", 384, "cpu"
+        t.prompt, t.image_scale = TABLE_PROMPTS[variant], scale
+        return t.info()
+
+    base = make("base", 1.0)
+    legacy = {k: base[k] for k in ("model_id", "revision", "prompt_hash", "max_new_tokens")}
+    assert cache_key(base) == cache_key(legacy)  # existing vlm_table caches stay valid
+    keys = {cache_key(make(v, s)) for v in ("base", "precise") for s in (1.0, 2.0)}
+    assert len(keys) == 4

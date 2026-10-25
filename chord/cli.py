@@ -230,7 +230,16 @@ def cmd_ocr(args) -> int:
     model = args.model_id or ("google/deplot" if kind == "deplot" else "Qwen/Qwen2.5-VL-7B-Instruct")
     return run_ocr(dr, args.dataset, args.output_dir, args.owner, model_id=model,
                    batch_size=args.batch_size, shard_size=args.shard_size,
-                   max_shards=args.max_shards, offline=args.offline, kind=kind)
+                   max_shards=args.max_shards, offline=args.offline, kind=kind,
+                   prompt_variant=getattr(args, "table_prompt", "base"),
+                   image_scale=getattr(args, "image_scale", 1.0))
+
+
+def cmd_derender_merge(args) -> int:
+    dr = _open(args)
+    from chord.jobs import run_merge_derender
+
+    return run_merge_derender(dr, args.dataset, args.primary, args.secondary, args.output_dir, args.owner)
 
 
 def cmd_finetune_pair(args) -> int:
@@ -250,7 +259,8 @@ def cmd_train_set(args) -> int:
 
     cfg = SetTrainConfig(seed=args.seed, use_ocr_text=args.use_ocr_text, max_epochs=args.max_epochs,
                          lr=args.lr, patience=args.patience, grad_clip=args.grad_clip,
-                         coverage=args.coverage_ocr is not None, pool_sets=args.pool_sets)
+                         coverage=args.coverage_ocr is not None, pool_sets=args.pool_sets,
+                         pool_k=args.pool_k)
     return run_train_set(dr, args.dataset, args.index, args.output_dir, args.owner, cfg,
                          device=args.device, coverage_ocr_rel=args.coverage_ocr)
 
@@ -265,7 +275,7 @@ def cmd_evaluate_sets(args) -> int:
                              splits=args.splits, k=args.k, seed=args.seed, owner=args.owner,
                              expand=expand, expand_index_rel=args.expand_index,
                              retriever=args.retriever, dense_rel=args.dense_index,
-                             dense_extra=args.dense_extra)
+                             dense_extra=args.dense_extra, workers=args.workers)
 
 
 def cmd_train_retriever(args) -> int:
@@ -478,7 +488,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--kind", choices=["deplot", "vlm_table"], default="deplot",
                    help="vlm_table: a Qwen2.5-VL prompted for the same linearized table")
     s.add_argument("--model-id", default=None, help="default: google/deplot or Qwen2.5-VL-7B (vlm_table)")
+    s.add_argument("--table-prompt", choices=["base", "precise"], default="base",
+                   help="vlm_table only: 'precise' adds gridline / log-axis / grouped-bar reading instructions")
+    s.add_argument("--image-scale", type=float, default=1.0, help="vlm_table only: resize charts before reading")
     s.set_defaults(fn=cmd_ocr)
+
+    s = sub.add_parser("derender-merge", help="reader ensemble: cell-wise mean of two derender runs")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--primary", required=True, help="derender run whose series labels lead (e.g. vlm_table)")
+    s.add_argument("--secondary", required=True)
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.set_defaults(fn=cmd_derender_merge)
 
     s = sub.add_parser("finetune-pair", help="Stage A: partially fine-tune SigLIP2 with the pair head")
     _add_storage(s)
@@ -507,7 +529,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--coverage-ocr", default=None,
                    help="ocr run dir: add question-entity coverage features from chart OCR text")
     s.add_argument("--pool-sets", type=int, default=0,
-                   help="extra oracle-labelled sets per question from its BM25+OCR top-40 pool")
+                   help="extra oracle-labelled sets per question from its BM25+OCR top-k pool")
+    s.add_argument("--pool-k", type=int, default=40, help="pool depth for --pool-sets")
     s.add_argument("--device", default="auto")
     s.set_defaults(fn=cmd_train_set)
 
@@ -531,6 +554,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dense-index", default=None, help="encode run from train-retriever")
     s.add_argument("--dense-extra", type=int, default=0,
                    help="append this many new --dense-index candidates below the pool (union pool)")
+    s.add_argument("--workers", type=int, default=1,
+                   help="CPU processes for the oracle set ceiling (selections are identical to serial)")
     s.set_defaults(fn=cmd_evaluate_sets)
 
     s = sub.add_parser("train-retriever", help="contrastive retrieval fine-tuning of SigLIP2 (top layers)")

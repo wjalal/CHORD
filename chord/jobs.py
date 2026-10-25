@@ -221,7 +221,8 @@ def run_train_pair(data_root: DataRoot, dataset_rel: str, index_rel: str, run_re
 
 def run_ocr(data_root: DataRoot, dataset_rel: str, run_rel: str, owner: str, *, model_id: str,
             batch_size: int = 8, shard_size: int = 32, max_shards: int | None = None,
-            offline: bool = False, kind: str = "vlm") -> int:
+            offline: bool = False, kind: str = "vlm", prompt_variant: str = "base",
+            image_scale: float = 1.0) -> int:
     """``kind="vlm"``: visible-text transcription; ``kind="deplot"`` / ``"vlm_table"``: chart-to-table
     derendering with DePlot or a VLM."""
     from chord.retrieval.ocr_optional import VLMTranscriber, transcribe_corpus
@@ -239,11 +240,14 @@ def run_ocr(data_root: DataRoot, dataset_rel: str, run_rel: str, owner: str, *, 
         return 0
     if not run_json.exists():
         create_run(data_root, run_rel, owner, {"dataset": dataset_rel, "model_id": model_id,
-                                               "batch_size": batch_size, "shard_size": shard_size},
+                                               "batch_size": batch_size, "shard_size": shard_size,
+                                               **({"prompt_variant": prompt_variant, "image_scale": image_scale}
+                                                  if kind == "vlm_table" else {})},
                    ds.dataset_hash)
     sampler = ResourceSampler(data_root, run_rel)
     t0 = time.perf_counter()
-    tr = VLMTranscriber(model_id, offline=offline)
+    tr = (VLMTranscriber(model_id, offline=offline, prompt_variant=prompt_variant, image_scale=image_scale)
+          if kind == "vlm_table" else VLMTranscriber(model_id, offline=offline))
     sampler.sample(event="model_loaded", seconds=round(time.perf_counter() - t0, 2), **tr.info())
     t1 = time.perf_counter()
     status = transcribe_corpus(data_root, corpus, run_rel, tr, shard_size=shard_size,
@@ -260,6 +264,36 @@ def run_ocr(data_root: DataRoot, dataset_rel: str, run_rel: str, owner: str, *, 
                   last_completed="all shards", resume_command=_resume_command(),
                   remaining_budget_h=None, pending=["evaluate --retriever bm25_ocr"])
     print(json.dumps(metrics, indent=2))
+    return 0
+
+
+def run_merge_derender(data_root: DataRoot, dataset_rel: str, primary_rel: str, secondary_rel: str,
+                       run_rel: str, owner: str) -> int:
+    """Reader ensemble: cell-wise mean of two derender runs (``derender.merge_tables``), written as
+    an ordinary transcript run so ``table-qa --derender`` reads it unchanged."""
+    from chord.hashing import sha256_file, stable_hash
+    from chord.retrieval.derender import merge_tables
+    from chord.retrieval.ocr_optional import load_ocr
+
+    ds = load_dataset(data_root, dataset_rel)
+    corpus = ds.store.public_corpus()
+    run_dir = data_root.path(run_rel)
+    if (run_dir / "ocr_manifest.json").exists():
+        raise RunExistsError(f"{run_rel} exists")
+    create_run(data_root, run_rel, owner, {"dataset": dataset_rel, "primary": primary_rel,
+                                           "secondary": secondary_rel}, ds.dataset_hash)
+    a, b = load_ocr(data_root, primary_rel, corpus), load_ocr(data_root, secondary_rel, corpus)
+    info = {"transcriber": "merge_tables", "model_id": f"merge({primary_rel},{secondary_rel})",
+            "primary": primary_rel, "secondary": secondary_rel}
+    key = stable_hash(info, 16)
+    texts = {c.chart_id: {"chart_id": c.chart_id, "image_sha256": c.image_sha256,
+                          "text": merge_tables(a[c.chart_id], b[c.chart_id])} for c in corpus}
+    write_json(run_dir / "ocr.json", {"info": info, "key": key, "texts": texts})
+    write_json(run_dir / "ocr_manifest.json", {
+        **info, "key": key, "n": len(texts), "ocr_sha256": sha256_file(run_dir / "ocr.json"),
+        "charts": stable_hash([(c.chart_id, c.image_sha256) for c in corpus])})
+    finalize_run(data_root, run_rel, "completed", metrics={"n_charts": len(texts)})
+    print(f"{run_rel}: merged {len(texts)} charts")
     return 0
 
 
@@ -351,11 +385,16 @@ def run_train_set(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel
         bm = OCRBM25Retriever(load_ocr(data_root, coverage_ocr_rel, ds.store.public_corpus())).fit_or_load(
             ds.store.public_corpus())
         for s in ("train", "dev"):  # test rows stay as-is (reported metrics comparable to v3)
-            path = data_root.path(f"runs/setlabels/{ds.dataset_hash[:16]}_{s}_pool{cfg.pool_k}x{cfg.pool_sets}.jsonl")
+            # "insplit": pools are the top pool_k charts *of this split* in the full-corpus BM25+OCR
+            # ranking (earlier caches without the suffix mixed in other splits' charts as negatives).
+            path = data_root.path(f"runs/setlabels/{ds.dataset_hash[:16]}_{s}_pool{cfg.pool_k}x{cfg.pool_sets}"
+                                  "_insplit.jsonl")
             if path.exists():
                 extra = read_jsonl(path)
             else:
-                pools = {q.question_id: [c for c, _ in bm.retrieve(q.question, cfg.pool_k)]
+                in_split = {c for c, ch in ds.store.charts.items() if ch.split == s}
+                n_all = len(ds.store.public_corpus().ids())
+                pools = {q.question_id: [c for c, _ in bm.retrieve(q.question, n_all) if c in in_split][:cfg.pool_k]
                          for q in ds.questions if q.split == s}
                 extra = label_pool_sets(ds, s, pools, cfg.pool_sets, 42)
                 write_jsonl(path, extra)
@@ -401,9 +440,10 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
                       set_models: list[str], pair_model: str | None, splits: list[str], k: int,
                       seed: int, owner: str, expand: tuple[int, int] | None = None,
                       expand_index_rel: str | None = None, retriever: str = "bm25_ocr",
-                      dense_rel: str | None = None, dense_extra: int = 0) -> int:
+                      dense_rel: str | None = None, dense_extra: int = 0, workers: int = 1) -> int:
     """Stage B evaluation on BM25+OCR pools: top-2, top-3, best learned pair, pairwise-mean set
-    ablation, learned set model(s) and the oracle set ceiling. Set-model beta is tuned on dev."""
+    ablation, learned set model(s) and the oracle set ceiling. Set-model beta is tuned on dev.
+    ``workers`` > 1 forks the (CPU-only) oracle over questions before any model touches the GPU."""
     import torch
 
     from chord.compatibility.labels import load_index
@@ -416,7 +456,8 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
     from chord.retrieval.embed import load_chart_texts
     from chord.retrieval.ocr_optional import load_ocr
     from chord.selection.pair_search import SelectionWeights, select_evidence
-    from chord.selection.set_search import HybridSetScorer, OracleSetScorer, PairAsSetScorer, select_set
+    from chord.selection.set_search import (HybridSetScorer, OracleSetScorer, PairAsSetScorer, select_set,
+                                            select_sets_parallel)
 
     out = data_root.path(out_rel)
     if (out / "report.json").exists():
@@ -442,19 +483,7 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
                                            "dense_index": dense_rel, "dense_extra": dense_extra,
                                            "expand": expand}, ds.dataset_hash)
     qmap = ds.questions_by_id()
-    scorers = {}
-    for m in set_models:
-        ck = torch.load(data_root.path(f"{m}/set_model.pt"), map_location="cpu", weights_only=False)
-        index = load_index(data_root, ds, ck["index_rel"])
-        tv = load_chart_texts(data_root, ck["index_rel"], index.ids) if ck["model_config"]["text_dim"] else None
-        if ck["model_config"].get("cov_dim") and ck.get("coverage_ocr_rel") != ocr_rel:
-            raise RuntimeError(f"{m} coverage features came from {ck.get('coverage_ocr_rel')}, not {ocr_rel}")
-        scorers[f"learned_{Path(m).name}"] = LearnedSetScorer(data_root, m, index, tv, coverage=coverage)
-    pair = LearnedPairScorer.from_run(data_root, pair_model, corpus) if pair_model else None
-    if pair is not None:  # hybrid: pair model for pairs, set model for triples (beta tuned on dev)
-        for name, sc in list(scorers.items()):
-            scorers[f"hybrid_{name}"] = HybridSetScorer(pair, sc)
-    ranked = {s: retrieve_all(r, [q.to_public() for q in ds.questions if q.split == s], max(KS))
+    ranked = {s: retrieve_all(r, [q.to_public() for q in ds.questions if q.split == s], max(max(KS), k))
               for s in set(splits) | {"dev"}}
     # Explicit candidate expansion (restoration): top-k plus image-embedding neighbours of the top
     # `seeds` candidates, appended below them. Public inputs only; reported as a larger pool.
@@ -503,6 +532,28 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
                 unioned[s][qid] = top + [(c, floor - 1e-6 * (n + 1)) for n, c in enumerate(extra)]
         pools, k_eff = unioned, k_eff + dense_extra
 
+    oracle = OracleSetScorer(ds.store, qmap, i_understand_this_is_an_upper_bound=True)
+    t_or = time.perf_counter()
+    oracle_sels = {}
+    for split in splits:
+        oracle_sels.update(select_sets_parallel([q.to_public() for q in ds.questions if q.split == split],
+                                                pools[split], oracle, k=k_eff, method="oracle_set",
+                                                workers=workers))
+    print(f"oracle selections: {len(oracle_sels)} questions in {time.perf_counter() - t_or:.0f}s "
+          f"({workers} workers)", flush=True)
+    scorers = {}
+    for m in set_models:
+        ck = torch.load(data_root.path(f"{m}/set_model.pt"), map_location="cpu", weights_only=False)
+        index = load_index(data_root, ds, ck["index_rel"])
+        tv = load_chart_texts(data_root, ck["index_rel"], index.ids) if ck["model_config"]["text_dim"] else None
+        if ck["model_config"].get("cov_dim") and ck.get("coverage_ocr_rel") != ocr_rel:
+            raise RuntimeError(f"{m} coverage features came from {ck.get('coverage_ocr_rel')}, not {ocr_rel}")
+        scorers[f"learned_{Path(m).name}"] = LearnedSetScorer(data_root, m, index, tv, coverage=coverage)
+    pair = LearnedPairScorer.from_run(data_root, pair_model, corpus) if pair_model else None
+    if pair is not None:  # hybrid: pair model for pairs, set model for triples (beta tuned on dev)
+        for name, sc in list(scorers.items()):
+            scorers[f"hybrid_{name}"] = HybridSetScorer(pair, sc)
+
     def run(split, name, fn):
         qs = [q for q in ds.questions if q.split == split]
         sels = {q.question_id: fn(q.to_public(), pools[split][q.question_id]) for q in qs}
@@ -517,13 +568,12 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
             table[beta] = sum(x["strict_composable_success"] for x in rows) / max(1, len(rows))
         tuning[name] = {"beta_tuned_on_dev": max(BETAS, key=lambda b: (table[b], -b)), "dev_strict_by_beta": table}
         print(f"{name}: {tuning[name]}")
-    oracle = OracleSetScorer(ds.store, qmap, i_understand_this_is_an_upper_bound=True)
     report, by_split = {"tuning": tuning, "splits": {}}, {}
     for split in splits:
         methods = {
             "top2": lambda pq, c: select_evidence(pq, c[:k_eff], None, budget=2, method="top2"),
             "top3": lambda pq, c: select_evidence(pq, c[:k_eff], None, budget=3, method="top3"),
-            "oracle_set_UPPER_BOUND": lambda pq, c: select_set(pq, c, oracle, k=k_eff, method="oracle_set"),
+            "oracle_set_UPPER_BOUND": lambda pq, c: oracle_sels[pq.question_id],
         }
         if pair is not None:
             methods["learned_pair_best_pair"] = lambda pq, c: select_evidence(
@@ -762,7 +812,7 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
         from chord.selection.pair_search import SelectionWeights
 
         dev_qs = [q for q in ds.questions if q.split == "dev"]
-        dev_ranked = retrieve_all(r, [q.to_public() for q in dev_qs], max(KS))
+        dev_ranked = retrieve_all(r, [q.to_public() for q in dev_qs], max(max(KS), k))
         for model_rel in pair_models:
             scorer = LearnedPairScorer.from_run(data_root, model_rel, full_corpus)
             beta, table = tune_beta(dev_qs, dev_ranked, corpus, ds.store, scorer, k)
@@ -775,7 +825,7 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
                             "index_hash": r.index_hash(), "tuning": tuning, "splits": {}}
     for split in splits:
         qs = [q for q in ds.questions if q.split == split]
-        ranked = retrieve_all(r, [q.to_public() for q in qs], max(KS))
+        ranked = retrieve_all(r, [q.to_public() for q in qs], max(max(KS), k))
         write_jsonl(out / split / "topk.jsonl",
                     [{"question_id": qid, "method": r.name, "topk": hits}
                      for qid, hits in sorted(ranked.items())])

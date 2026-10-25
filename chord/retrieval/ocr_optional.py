@@ -23,7 +23,8 @@ from chord.storage import DataRoot
 
 MODEL_ID = "Qwen/Qwen2.5-VL-3B-Instruct"
 LICENSES = {"Qwen/Qwen2.5-VL-3B-Instruct": "qwen-research (Qwen Research License Agreement)",
-            "Qwen/Qwen2.5-VL-7B-Instruct": "apache-2.0"}
+            "Qwen/Qwen2.5-VL-7B-Instruct": "apache-2.0",
+            "Qwen/Qwen2.5-VL-32B-Instruct": "apache-2.0"}
 PROMPT = ("Transcribe every piece of text that is visible in this chart image: the title, axis "
           "labels, tick labels, legend entries and any notes. Output only the transcribed text, "
           "one item per line, with no commentary.")
@@ -67,13 +68,20 @@ class VLMTranscriber:
         return [t.strip() for t in self.processor.batch_decode(new, skip_special_tokens=True)]
 
 
+def cache_key(info: dict) -> str:
+    fields = {k: info[k] for k in ("model_id", "revision", "prompt_hash", "max_new_tokens")}
+    if info.get("image_scale", 1.0) != 1.0:  # only when set, so existing caches keep their keys
+        fields["image_scale"] = info["image_scale"]
+    return stable_hash(fields, 16)
+
+
 def transcribe_corpus(data_root: DataRoot, corpus: PublicCorpus, run_rel: str, transcriber,
                       shard_size: int = 32, batch_size: int = 8, sampler=None,
                       max_shards: int | None = None) -> dict:
     """Resumable: each completed shard is one atomic JSON file; existing shards are verified."""
     charts = list(corpus)
     info = transcriber.info()
-    key = stable_hash({k: info[k] for k in ("model_id", "revision", "prompt_hash", "max_new_tokens")}, 16)
+    key = cache_key(info)
     run_dir = data_root.path(run_rel)
     n_shards = (len(charts) + shard_size - 1) // shard_size
     ran = []

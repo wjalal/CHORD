@@ -61,6 +61,34 @@ def select_set(question: PublicQuestion, candidates: list[tuple[str, float]], sc
                            op, None, abstain, (time.perf_counter() - t0) * 1000)
 
 
+_FORK_STATE: dict = {}
+
+
+def _select_one(qid: str) -> tuple[str, SelectionRecord]:
+    st = _FORK_STATE
+    return qid, select_set(st["questions"][qid], st["pools"][qid], st["scorer"], k=st["k"], method=st["method"])
+
+
+def select_sets_parallel(questions: list[PublicQuestion], pools: dict, scorer: SetScorer, k: int,
+                         method: str, workers: int = 1) -> dict[str, SelectionRecord]:
+    """``select_set`` for many questions with a CPU-only scorer (e.g. the oracle), fanned out over
+    forked workers. Selections are identical to the serial loop; only ``latency_ms`` differs.
+    Fork before any CUDA model is loaded: workers inherit the scorer and pools copy-on-write."""
+    if workers <= 1 or len(questions) < 2:
+        return {q.question_id: select_set(q, pools[q.question_id], scorer, k=k, method=method)
+                for q in questions}
+    import multiprocessing as mp
+
+    _FORK_STATE.update(questions={q.question_id: q for q in questions}, pools=pools, scorer=scorer,
+                       k=k, method=method)
+    try:
+        with mp.get_context("fork").Pool(workers) as p:
+            out = dict(p.imap_unordered(_select_one, [q.question_id for q in questions], chunksize=1))
+    finally:
+        _FORK_STATE.clear()
+    return {q.question_id: out[q.question_id] for q in questions}
+
+
 class OracleSetScorer:
     """UPPER BOUND ONLY: reads gold programs and provenance."""
 

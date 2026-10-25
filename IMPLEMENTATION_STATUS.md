@@ -187,16 +187,8 @@ requested measure term") and report learned compatibility against B1r and that b
 
 ## Next concrete tasks
 
-1. **Gate 0/1 check:** run the commands above and fix anything that fails.
-2. **Phase 1b, World Bank adapter:** add `chord/data/worldbank.py`. It needs pagination, `--offline` cache, retries and
-   timeouts, ISO3 mapping, and aggregate exclusion via the `/country` metadata `region.id == "NA"`. It also records
-   URL, access date and license. Add `test_worldbank_parsing` on a saved JSON fixture, then a `source: world_bank`
-   build path in `build.py` for `SP.DYN.LE00.FE.IN` and `SP.DYN.LE00.MA.IN`.
-3. **Phase 2 prep (CPU first):** add `chord/retrieval/siglip2.py`. It covers the official processor, bounded batches
-   via `ShardedRunner`, and FP16 pooled embeddings with IDs and hashes. Add a `--dry-run` resource plan and
-   `scripts/slurm_encode.sh`. Profile on 200 charts before using any A100 slot.
-4. **Phase 3:** add `chord/compatibility/` (label builder from `labels/pair_labels.jsonl` plus cross-lineage easy
-   negatives, MLP on `[a, b, |a-b|, a*b, q, op]`, checkpoint and resume, calibration on dev).
+The ordered plan, its status and the stop rules are in `NEXT_NODE_PLAN.md`. The original Gate 0/1 and
+Phase 1b–3 items listed here are all done (see Rounds 1–5).
 
 ## Known risks and blockers
 
@@ -228,10 +220,8 @@ Details are in `reports/preliminary.md`. All numbers are test split, 3 seeds unl
   - Deeper BM25 pools: k = 30 → 0.785 / 3-chart 0.541; k = 40 → **0.809 / 0.635** (oracle 0.922 / 0.774).
   - Image-neighbour expansion now helps too (0.774 / 0.472).
   - **Pool-aware negatives** (`train-set --pool-sets 30`, `label_pool_sets`) are oracle-labelled gold-swap and
-    random subsets from each training question's BM25+OCR top-40 pool. At k = 40 the set model reaches
-    **0.832 ± 0.008 / 3-chart 0.673 ± 0.011** (v3 without them: 0.809 / 0.635).
-    On v2 they help more: k = 40 gives 0.768 → **0.817 ± 0.011** (3-chart 0.604 → 0.631). At v1 k = 50 the
-    set model reaches **0.843 / 0.717** (oracle 0.942 / 0.849).
+    random subsets from each training question's BM25+OCR top-40 pool. *Superseded:* the Round 4 numbers
+    (0.832 v1, 0.817 v2) were inflated by test-split charts in the training pools. For the clean re-run see Round 5.
 - **v2 bridge dataset** (`chartlake_lite_wdi_v2_bridge`, 196 lineages, 1.6× v1). Coverage lifts the set model from
   0.577 to 0.721 at k = 20. It reaches 0.744 / 3-chart 0.521 at k = 30, and 0.768 / 0.604 at k = 40 (oracle
   0.916 / 0.718).
@@ -260,3 +250,78 @@ Details are in `reports/preliminary.md`. All numbers are test split, 3 seeds unl
   - Every background job runs in tmux session `claude`, with queue scripts and logs in `runs/logs/`.
   - 136 tests pass.
 
+
+## Round 5 (2026-10-24, sg008 as sachinde): faster Stage B evaluation, reader analysis
+
+Plan: `NEXT_NODE_PLAN.md`. Env: `/home/sachinde/.conda/envs/chord` (3.10.22, torch 2.12.1+cu130, transformers 5.12.1).
+
+- **Faster evaluation, identical results.**
+  - `evaluate-sets --workers N` forks the CPU-only oracle over questions (`select_sets_parallel`), before any model
+    touches the GPU.
+  - `SetFeaturizer.batch_one_question` vectorises the learned set scorer: per-chart features are built once per
+    question and then gathered.
+  - v1 bridge k = 40 with 3 set models: 42 min → **7 min**. All 6 methods × 206 test selections are identical to
+    the serial run, latency aside (`runs/evalsets_covpool_bridge_k40_par{,2}`).
+  - New tests: parallel vs serial oracle, and vectorised vs per-set featurizer.
+- **`train-set --pool-k`** exposes the pool depth for `--pool-sets` (previously fixed at 40).
+- **Reader analysis.**
+  - `scripts/diagnose_extraction.py` measures per-chart extraction quality against the true tables.
+  - `derender-merge` / `merge_tables` is a cell-wise DePlot + VLM reader ensemble; it gives +0.03 on v1 and ±0 on
+    v2.
+  - Upper bound for readability-aware selection: +0.02, so that plan item was dropped.
+  - Findings are in `reports/preliminary.md`, under "Where the remaining answer gap comes from".
+- **Pool depth.**
+  - **Split-hygiene bug fixed.** `label_pool_sets` drew training pools from the whole public corpus: 25% of v1
+    pool sets held test-split charts (always as negatives). Pools are now the top `pool_k` charts *of the
+    question's split* (`*_insplit` caches); `test_pool_sets_never_use_charts_from_another_split`. Every
+    pool-trained model was retrained, and the old runs were moved to `*_xsplitneg`.
+  - Clean results, test, 3 seeds:
+
+    | | All | 3-chart | Before (contaminated) |
+    |---|---|---|---|
+    | v1 k = 40 | 0.814 ± 0.030 | 0.660 | 0.832 / 0.673 |
+    | v1 k = 50 | 0.828 ± 0.030 | 0.711 | 0.843 / 0.717 |
+    | v2 k = 40 | 0.798 ± 0.015 | 0.596 | 0.817 / 0.631 |
+    | v2 k = 50 | 0.802 | 0.616 | 0.818 / 0.635 |
+
+    v3 without pool negatives: v1 0.809 / 0.635, v2 0.768 / 0.604 (k = 40); v1 0.817 / 0.667, v2 0.764 / 0.604
+    (k = 50). Negatives from top-50 pools (`--pool-k 50`) don't help on v1 (k = 50 0.803) but match or beat
+    top-40 on v2 (k = 50 0.806).
+  - Deeper pools (after the retrieval-depth fix below), test, 3 seeds, strict / 3-chart:
+
+    | | top-40-trained | top-50-trained | Oracle |
+    |---|---|---|---|
+    | v1 k = 60 | 0.822 / 0.698 | 0.803 / 0.648 | 0.942 / 0.849 |
+    | v1 k = 80 | 0.828 / 0.736 | 0.809 / 0.635 | 0.951 / 0.887 |
+    | v1 k = 100 | 0.824 / 0.736 | (OOM-killed) | 0.951 / 0.887 |
+    | v2 k = 60 | 0.806 / 0.631 | 0.813 / 0.647 | 0.937 / 0.800 |
+    | v2 k = 80 | 0.821 / 0.694 | 0.835 ± 0.006 / 0.722 | 0.961 / 0.894 |
+    | v2 k = 100 | 0.835 / 0.682 (s42/s43; s44 OOM-killed) | **0.841 ± 0.016 / 0.714** | 0.964 / 0.906 |
+
+    v1 is flat overall from k = 50 (the 3-chart moves are within seed noise). At k = 100 neither dataset's 3-chart
+    rate gains 0.01, so the stop rule ends the depth sweep: v1 plateaus at about 0.83 (k ≥ 50), v2 at about 0.84
+    (k ≥ 80). The oracle flattens at k = 100 too. Runs: `runs/evalsets_covpool{,50}_bridge{,2}_k100`.
+    Two of the four parallel k = 100 lanes were OOM-killed by the job's 80 GB memory cgroup (up to 40 GB per process).
+  - Answer level is unchanged: v1 k = 40 VLM 0.544 vs v3 0.542; v2 0.576 vs 0.558.
+  - Answer level at k = 80 (VLM reader): v1 0.549 / 0.553 (oracle 0.607, gold 0.718), flat vs k = 50; v2
+    0.599 / 0.595 (oracle 0.623, gold 0.728), +0.02 over k = 40. DePlot rows are in the report.
+- **OWID bridge (Stage B on a held-out publisher).** New config `chartlake_lite_publisher_holdout_owid_bridge`.
+  - First run: learned ≈ top-2 (0.28), with no 3-chart sets. The role flags matched only "female"/"male", but OWID
+    titles say "women"/"men", so P(valid) was ≈ 0.
+  - Fix: role-lexicon synonyms (`_ROLE`). Test-informed, but WDI features are byte-identical, checked on all
+    OCR runs.
+  - Clean, k = 40, World Bank-only training: pool-trained **0.857 ± 0.013 / 3-chart 0.715** and v3 0.833 / 0.653
+    (oracle 0.931 / 0.856). Answers (VLM): 0.584 vs oracle 0.603 vs gold 0.667.
+- **Reader variants** (`derender --table-prompt precise`, `--image-scale 2`): readability 0.50 / 0.48 vs 0.49.
+  This is a negative result.
+- **Qwen2.5-VL-32B table reader** (`derender --kind vlm_table --model-id Qwen/Qwen2.5-VL-32B-Instruct`; license
+  entry added in `ocr_optional.LICENSES`). v2: readability 0.52 vs 0.51 (7B), answers on the k = 80 selections
+  0.56 vs 0.60 (7B), gold 0.689 vs 0.728. v1: readability 0.50 vs 0.49, answers 0.54–0.56 vs 0.55 (7B), gold
+  0.665 vs 0.718. Negative result: reader scale doesn't raise value precision.
+  - **Bug fixed:** `evaluate-sets` (and `evaluate`) retrieved only `max(KS)` = 50 candidates. Any `--k` above 50
+    therefore silently evaluated a 50-chart pool: the first k = 60 / 80 runs were byte-identical to k = 50 and
+    were moved to `*_capped50_INVALID`. Retrieval depth is now `max(max(KS), k)`. No earlier reported number used
+    k > 50.
+- **Figures.** `scripts/make_figures.py` now draws per-family pool-depth curves for v1 and v2 (v3, pool negatives
+  from top-40 pools, pool negatives from top-50 pools), plus an answer-level bar figure (top-2 / learned / oracle /
+  gold × DePlot / VLM).

@@ -65,6 +65,24 @@ def test_oracle_set_selection_finds_triples_and_pairs_cannot(families):
             assert not judge_evidence_set(q, pair.selected_chart_ids, store)["strict_success"]
 
 
+def test_parallel_oracle_selections_match_serial(families):
+    from chord.selection.set_search import OracleSetScorer, select_sets_parallel
+
+    fam, store, orig, _ = _bridge(families)
+    qs, _, _ = generate_family_questions(fam, "train", orig, store, seed=42)
+    oracle = OracleSetScorer(store, {q.question_id: q for q in qs}, i_understand_this_is_an_upper_bound=True)
+    ids = sorted(store.public_corpus().ids())
+    pools = {q.question_id: [(c, 1.0 - 0.01 * ((k * 7 + n) % len(ids))) for k, c in enumerate(ids)]
+             for n, q in enumerate(qs)}
+    pub = [q.to_public() for q in qs]
+    serial = select_sets_parallel(pub, pools, oracle, k=len(ids), method="oracle_set", workers=1)
+    forked = select_sets_parallel(pub, pools, oracle, k=len(ids), method="oracle_set", workers=3)
+    assert list(forked) == list(serial)
+    for qid, s in serial.items():
+        f = forked[qid]
+        assert (f.selected_chart_ids, f.pair_compatibility, f.score) == (s.selected_chart_ids, s.pair_compatibility, s.score)
+
+
 def test_withheld_charts_never_reach_training_labels():
     from chord.data.fixture import make_fixture_families
     from chord.provenance import ProvenanceStore
@@ -111,3 +129,20 @@ def test_pool_sets_are_oracle_labelled_and_deterministic(families):
         v = validate_evidence_set(qmap[r["question_id"]], r["charts"], store).status
         assert r["label"] == 0 or v == "valid"
     assert any(r["label"] == 0 for r in rows)
+
+
+def test_pool_sets_never_use_charts_from_another_split(families):
+    from types import SimpleNamespace
+
+    from chord.compatibility.set_model import label_pool_sets
+
+    fam, store, orig, _ = _bridge(families)
+    qs, _, _ = generate_family_questions(fam, "train", orig, store, seed=42)
+    corpus = sorted(c for c, ch in store.charts.items() if ch.in_corpus)
+    gold = {c for q in qs for c in q.gold_chart_ids}
+    moved = [c for c in corpus if c not in gold][:3]  # pretend these belong to a test lineage
+    for c in moved:
+        store.charts[c] = replace(store.charts[c], split="test")
+    rows = label_pool_sets(SimpleNamespace(store=store, questions=qs), "train",
+                           {q.question_id: corpus for q in qs}, 8, seed=7)
+    assert rows and not any(c in moved for r in rows for c in r["charts"])

@@ -195,52 +195,160 @@ def v1_figure(runs: Path, out: Path) -> dict:
     return data
 
 
-STAGEB_POOLS = {20: "evalsets_cov_bridge_k20", 30: "evalsets_cov_bridge_k30", 40: "evalsets_cov_bridge_k40"}
+STAGEB_RUNS = {  # dataset tag -> (title, n per gold size, runs at any k; a k may appear in several runs)
+    "v1": ("v1 bridge", {"3": 53, "2": 153, None: 206},
+           ["evalsets_cov_bridge_k20", "evalsets_cov_bridge_k30", "evalsets_cov_bridge_k40",
+            "evalsets_covpool_bridge_k40", "evalsets_cov_bridge_k50", "evalsets_covpool4050_bridge_k50",
+            "evalsets_covpool4050_bridge_k60", "evalsets_covpool4050_bridge_k80", "evalsets_covpool_bridge_k100",
+            "evalsets_covpool50_bridge_k100"]),
+    "v2": ("v2 bridge", {"3": 85, "2": 249, None: 334},
+           ["evalsets_cov_bridge2_k30", "evalsets_cov_bridge2_k40", "evalsets_covpool_bridge2_k40",
+            "evalsets_cov_bridge2_k50", "evalsets_covpool4050_bridge2_k50", "evalsets_covpool4050_bridge2_k60",
+            "evalsets_covpool4050_bridge2_k80", "evalsets_covpool_bridge2_k100", "evalsets_covpool50_bridge2_k100"]),
+}
+STAGEB_FAMILIES = [  # (method-key prefix, label, slot, marker); top-2 keeps slot 1
+    ("learned_setcov_", "Set model v3 (+coverage)", 0, "o"),
+    ("learned_setcovpool_", "v3 + pool negatives (top-40 pools)", 2, "D"),
+    ("learned_setcovpool50_", "v3 + pool negatives (top-50 pools)", 3, "^"),
+]
 
 
-def stageb_pool_figure(runs: Path, out: Path) -> dict:
-    """v1 bridge test: strict success vs BM25+OCR pool size, v3 set model (3 seeds) vs oracle ceiling."""
-    data = {"k": [], "panels": {}}
-    panels = [("3", "3-chart questions (n=53)"), ("2", "2-chart questions (n=153)"), (None, "All questions (n=206)")]
-    for k, tag in STAGEB_POOLS.items():
-        t = json.loads((runs / tag / "report.json").read_text())["splits"]["test"]
-        data["k"].append(k)
-        for size, _ in panels:
-            def val(m):
-                sm = t[m]["summary"]
-                return sm["by_gold_size"][size]["strict_composable_success"]["mean"] if size else \
-                    sm["metrics"]["strict_composable_success"]["mean"]
-            seeds = [val(m) for m in t if m.startswith("learned_setcov_")]
-            p = data["panels"].setdefault(str(size), {"learned_mean": [], "learned_min": [], "learned_max": [],
-                                                       "oracle": [], "top2": []})
-            p["learned_mean"].append(st.mean(seeds))
-            p["learned_min"].append(min(seeds))
-            p["learned_max"].append(max(seeds))
-            p["oracle"].append(val("oracle_set_UPPER_BOUND"))
-            p["top2"].append(val("top2"))
-    fig, axes = plt.subplots(1, 3, figsize=(10.5, 3.6), dpi=150, facecolor=SURFACE, sharey=True)
+def stageb_pool_figure(runs: Path, out: Path, tag: str) -> dict:
+    """Bridge test: strict success vs BM25+OCR pool size per set-model family (3 seeds each, mean and
+    min-max band) against independent top-2 and the oracle ceiling. Only runs that exist are plotted."""
+    title, ns, run_names = STAGEB_RUNS[tag]
+    panels = [("3", "3-chart"), ("2", "2-chart"), (None, "All questions")]
+    per_k: dict[int, dict] = {}
+    for name in run_names:
+        f = runs / name / "report.json"
+        if not f.exists():
+            continue
+        rep = json.loads(f.read_text())
+        k = json.loads((runs / name / "run.json").read_text())["params"]["k"]
+        per_k.setdefault(k, {}).update(rep["splits"]["test"])
+    data = {"k": sorted(per_k), "panels": {}}
+
+    def val(sm, size):
+        return sm["by_gold_size"][size]["strict_composable_success"]["mean"] if size else \
+            sm["metrics"]["strict_composable_success"]["mean"]
+
+    for size, _ in panels:
+        p = data["panels"][str(size)] = {"oracle": [], "top2": [], "families": {}}
+        for k in data["k"]:
+            t = per_k[k]
+            p["oracle"].append(val(t["oracle_set_UPPER_BOUND"]["summary"], size))
+            p["top2"].append(val(t["top2"]["summary"], size))
+            for prefix, *_ in STAGEB_FAMILIES:
+                seeds = [val(v["summary"], size) for m, v in t.items() if m.startswith(prefix)]
+                if seeds:
+                    fam = p["families"].setdefault(prefix, {"k": [], "mean": [], "min": [], "max": []})
+                    fam["k"].append(k)
+                    fam["mean"].append(st.mean(seeds))
+                    fam["min"].append(min(seeds))
+                    fam["max"].append(max(seeds))
+    fig, axes = plt.subplots(1, 3, figsize=(11, 4.3), dpi=150, facecolor=SURFACE, sharey=True)
     xs = data["k"]
-    for ax, (size, title) in zip(axes, panels):
+    for ax, (size, ptitle) in zip(axes, panels):
         p = data["panels"][str(size)]
         _style(ax)
-        ax.plot(xs, p["oracle"], color=INK2, linestyle=(0, (4, 3)), linewidth=1.5)
-        ax.annotate("oracle ceiling", (xs[-1], p["oracle"][-1]), xytext=(-4, 6), textcoords="offset points",
-                    fontsize=8, color=INK2, ha="right")
-        ax.fill_between(xs, p["learned_min"], p["learned_max"], color=SLOTS[0], alpha=0.12, linewidth=0)
-        ax.plot(xs, p["learned_mean"], color=SLOTS[0], linewidth=2, marker="o", markersize=6,
-                markeredgecolor=SURFACE, markeredgewidth=1.5, label="Set model v3 (+coverage), 3 seeds")
+        ax.plot(xs, p["oracle"], color=INK2, linestyle=(0, (4, 3)), linewidth=1.5,
+                label="Oracle set ceiling (upper bound)")
         ax.plot(xs, p["top2"], color=SLOTS[1], linewidth=2, marker="s", markersize=6,
                 markeredgecolor=SURFACE, markeredgewidth=1.5, label="Independent top-2")
-        ax.annotate(f"{p['learned_mean'][-1]:.2f}", (xs[-1], p["learned_mean"][-1]), xytext=(6, -3),
-                    textcoords="offset points", fontsize=8, color=INK)
+        best = None
+        for prefix, label, slot, marker in STAGEB_FAMILIES:
+            fam = p["families"].get(prefix)
+            if not fam:
+                continue
+            if len(fam["k"]) > 1:
+                ax.fill_between(fam["k"], fam["min"], fam["max"], color=SLOTS[slot], alpha=0.12, linewidth=0)
+            ax.plot(fam["k"], fam["mean"], color=SLOTS[slot], linewidth=2, marker=marker, markersize=7,
+                    markeredgecolor=SURFACE, markeredgewidth=1.5, label=f"{label}, 3 seeds")
+            if best is None or (fam["mean"][-1], fam["k"][-1]) > (best[1], best[0]):
+                best = (fam["k"][-1], fam["mean"][-1])
+        if best:
+            ax.annotate(f"{best[1]:.2f}", best, xytext=(6, -3), textcoords="offset points", fontsize=8, color=INK)
         ax.set_xticks(xs)
-        ax.set_xlim(17, 44)
+        ax.set_xlim(xs[0] - 3, xs[-1] + 6)
         ax.set_ylim(0, 1.0)
-        ax.set_title(title, fontsize=9, color=INK, loc="left")
+        ax.set_title(f"{ptitle} (n={ns[size]})", fontsize=9, color=INK, loc="left")
         ax.set_xlabel("BM25+OCR candidate pool size k", color=INK, fontsize=9)
     axes[0].set_ylabel("Strict composable success (test)", color=INK, fontsize=9)
+    handles = {lab: h for ax in axes for h, lab in zip(*ax.get_legend_handles_labels())}
+    fig.legend(handles.values(), handles.keys(), frameon=False, fontsize=8, loc="lower center", ncol=3,
+               labelcolor=INK)
+    fig.suptitle(f"Stage B ({title}): adaptive 2–3 chart selection vs pool depth", fontsize=10,
+                 color=INK, x=0.01, ha="left")
+    fig.tight_layout(rect=(0, 0.12, 1, 1))
+    fig.savefig(out, facecolor=SURFACE)
+    plt.close(fig)
+    return data
+
+
+ANSWER_PANELS = [  # (title, {reader: [table-qa runs]}, learned-method substring)
+    ("v1 bridge, k = 40, set model v3 (n=206)",
+     {"DePlot": ["tableqa_fix_cov_bridge_k40"], "Qwen2.5-VL-7B table": ["tableqa_vlm_cov_bridge_k40"]},
+     "learned_setcov_"),
+    ("v2 bridge, k = 40, set model v3 (n=334)",
+     {"DePlot": ["tableqa_fix_cov_bridge2_k40"], "Qwen2.5-VL-7B table": ["tableqa_vlm_cov_bridge2_k40"]},
+     "learned_setcov_"),
+    ("Publisher holdout (OWID), fine-tuned pair (n=756)",
+     {"DePlot": ["tableqa_fix_pubhold", "tableqa_fix_pubhold_ft_s42", "tableqa_fix_pubhold_ft_s43s44"],
+      "Qwen2.5-VL-7B table": ["tableqa_vlmtable7b_pubhold_bm25ocr", "tableqa_vlmtable7b_pubhold_ft_s42",
+                              "tableqa_vlmtable7b_pubhold_ft_s43s44"]},
+     "learned_ft_"),
+]
+ANSWER_GROUPS = ["Top-2", "Learned", "Oracle", "Gold"]
+
+
+def _answer_group(method: str, learned: str) -> str | None:
+    if method.endswith("top2"):
+        return "Top-2"
+    if "oracle" in method:
+        return "Oracle"
+    if method == "gold_evidence":
+        return "Gold"
+    return "Learned" if learned in method else None
+
+
+def answer_figure(runs: Path, out: Path) -> dict:
+    """Answer accuracy (test) by evidence source and chart-to-table reader; learned bars are the seed
+    mean with a min-max whisker."""
+    data = {}
+    for title, readers, learned in ANSWER_PANELS:
+        d = data[title] = {}
+        for reader, names in readers.items():
+            vals: dict[str, dict[str, float]] = {g: {} for g in ANSWER_GROUPS}
+            for name in names:
+                for m, v in json.loads((runs / name / "report.json").read_text())["methods"].items():
+                    g = _answer_group(m, learned)
+                    if g:
+                        vals[g][m] = v["correct"]["mean"]
+            d[reader] = {g: {"mean": st.mean(x.values()), "min": min(x.values()), "max": max(x.values()),
+                             "n_seeds": len(x)} for g, x in vals.items() if x}
+    fig, axes = plt.subplots(1, 3, figsize=(11, 3.6), dpi=150, facecolor=SURFACE, sharey=True)
+    w = 0.38
+    for ax, (title, readers, _) in zip(axes, ANSWER_PANELS):
+        _style(ax)
+        for r_i, reader in enumerate(readers):
+            d = data[title][reader]
+            xs = [g_i + (r_i - 0.5) * (w + 0.02) for g_i in range(len(ANSWER_GROUPS))]
+            means = [d[g]["mean"] for g in ANSWER_GROUPS]
+            ax.bar(xs, means, width=w, color=SLOTS[r_i], edgecolor=SURFACE, linewidth=2,
+                   label=reader if ax is axes[0] else None)
+            lg = d["Learned"]
+            x = xs[1]
+            if lg["n_seeds"] > 1:
+                ax.vlines(x, lg["min"], lg["max"], color=INK, linewidth=1)
+            ax.annotate(f"{lg['mean']:.2f}", (x, lg["max"]), xytext=(0, 3), textcoords="offset points",
+                        fontsize=7.5, color=INK, ha="center")
+        ax.set_xticks(range(len(ANSWER_GROUPS)))
+        ax.set_xticklabels(ANSWER_GROUPS, fontsize=8.5, color=INK)
+        ax.set_ylim(0, 0.8)
+        ax.set_title(title, fontsize=8.5, color=INK, loc="left")
+    axes[0].set_ylabel("Answer accuracy (test)", color=INK, fontsize=9)
     axes[0].legend(frameon=False, fontsize=8, loc="upper left", labelcolor=INK)
-    fig.suptitle("Stage B (v1 bridge): adaptive 2–3 chart selection gains with pool depth", fontsize=10,
+    fig.suptitle("Answer level: derender-then-execute accuracy by evidence source and reader", fontsize=10,
                  color=INK, x=0.01, ha="left")
     fig.tight_layout()
     fig.savefig(out, facecolor=SURFACE)
@@ -263,9 +371,12 @@ def main() -> None:
     if all((runs / t / "report.json").exists() for t in V1_RUNS.values()):
         d = v1_figure(runs, figs / "v1_headline_test.png")
         (figs / "v1_headline_test.json").write_text(json.dumps(d, indent=2))
-    if all((runs / t / "report.json").exists() for t in STAGEB_POOLS.values()):
-        d = stageb_pool_figure(runs, figs / "stageb_pool_depth_test.png")
-        (figs / "stageb_pool_depth_test.json").write_text(json.dumps(d, indent=2))
+    for tag, suffix in (("v1", ""), ("v2", "_v2")):
+        d = stageb_pool_figure(runs, figs / f"stageb_pool_depth{suffix}_test.png", tag)
+        (figs / f"stageb_pool_depth{suffix}_test.json").write_text(json.dumps(d, indent=2))
+    if all((runs / n / "report.json").exists() for _, rd, _ in ANSWER_PANELS for ns in rd.values() for n in ns):
+        d = answer_figure(runs, figs / "answer_level_test.png")
+        (figs / "answer_level_test.json").write_text(json.dumps(d, indent=2))
     print(f"wrote figures to {figs}")
 
 

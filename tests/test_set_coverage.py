@@ -43,3 +43,29 @@ def test_set_transformer_accepts_coverage_and_old_configs_still_load():
     old = dict(m.config)
     del old["cov_dim"]
     assert SetTransformer(**old).config["cov_dim"] == 0
+
+
+def test_vectorised_featurizer_matches_per_set_batch():
+    from types import SimpleNamespace
+
+    from chord.compatibility.set_model import SetFeaturizer, text_key
+
+    rng = np.random.default_rng(0)
+    ids = sorted(OCR)
+    index = SimpleNamespace(ids=ids, emb=rng.normal(size=(len(ids), 8)).astype(np.float32),
+                            queries={text_key(Q): rng.normal(size=8).astype(np.float32)})
+    feat = SetFeaturizer(index, rng.normal(size=(len(ids), 4)).astype(np.float32), EntityCoverage(OCR))
+    sets = [("fem", "male_a"), ("male_a", "male_b", "fem"), ("other", "fem", "male_b"), ("male_b", "other")]
+    slow = feat.batch([Q] * len(sets), [list(s) for s in sets], ["argmax_entity"] * len(sets))
+    fast = feat.batch_one_question(Q, sets, "argmax_entity")
+    for a, b in zip(slow, fast):
+        assert a.dtype == b.dtype and np.array_equal(a, b)
+
+
+def test_role_flags_cover_owid_women_men_titles():
+    from chord.compatibility.set_model import EntityCoverage
+
+    cov = EntityCoverage({"w": "Average years of schooling, women\nHungary", "m": "Average years of schooling, men\nIraq",
+                          "f": "Female unemployment rate (%)\nIsle of Man", "t": "Total population\nOman"})
+    assert cov.roles == {"w": [1.0, 0.0, 0.0], "m": [0.0, 1.0, 0.0], "f": [1.0, 0.0, 0.0], "t": [0.0, 0.0, 1.0]}
+    assert "Isle of Man" in cov.lines["f"]  # "Man" is a place name, not a role word

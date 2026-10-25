@@ -195,48 +195,103 @@ Results are test, k = 20, 3 seeds:
 
 **Pools, scale and retrieval with the v3 set model** (test, 3 seeds; run on sg030 as sislam76):
 
+> **Pool-negative rows were re-run on 2026-10-24.** The first pool-trained models drew their training pools from
+> the full public corpus, so 25% of v1's pool sets contained test-split chart images, always as negatives. No test
+> label leaked, but lineage-disjoint training was broken, and it inflated the results: v1 k = 40 dropped from 0.832
+> to 0.814 when re-run, and v2 from 0.817 to 0.798. Pools are now restricted to the question's own split
+> (`*_insplit` label caches; regression test `test_pool_sets_never_use_charts_from_another_split`). Every
+> pool-negative number below is from the clean re-run; the old runs are kept as `runs/*_xsplitneg`.
+
 | Setting | Pool | All | 2-chart | 3-chart | Oracle 3-chart |
 |---|---:|---:|---:|---:|---:|
 | v1, BM25+OCR | 20 | 0.762 ± 0.005 | 0.882 | 0.415 | 0.434 |
 | v1, BM25+OCR + image-neighbour expansion 5×2 | 30 | **0.774 ± 0.003** | 0.878 | **0.472** | 0.491 |
 | v1, BM25+OCR, deeper pool | 30 | **0.785 ± 0.002** | 0.869 | **0.541 ± 0.022** | 0.660 |
 | v1, BM25+OCR, deeper pool | 40 | **0.809 ± 0.008** | 0.869 | **0.635 ± 0.039** | 0.774 |
-| **v1, k = 40, set model v3 trained with pool-aware negatives** | 40 | **0.832 ± 0.008** | **0.887** | **0.673 ± 0.011** | 0.774 |
-| **v1, k = 50, pool-aware negatives** | 50 | **0.843 ± 0.010** | **0.887** | **0.717 ± 0.033** | 0.849 |
+| v1, k = 40, v3 + pool-aware negatives (in-split) | 40 | 0.814 ± 0.030 | 0.867 | 0.660 ± 0.033 | 0.774 |
+| **v1, k = 50, v3 + pool-aware negatives (in-split, top-40 pools)** | 50 | **0.828 ± 0.030** | 0.869 | **0.711 ± 0.044** | 0.849 |
+| v1, k = 50, pool negatives from top-50 pools | 50 | 0.803 ± 0.006 | 0.861 | 0.635 ± 0.011 | 0.849 |
+| v1, k = 50, v3 (no pool negatives) | 50 | 0.817 ± 0.015 | 0.869 | 0.667 ± 0.066 | 0.849 |
+| v1, k = 60, pool negatives (top-40 pools) | 60 | 0.822 ± 0.037 | 0.865 | 0.698 ± 0.065 | 0.849 |
+| v1, k = 60, pool negatives (top-50 pools) | 60 | 0.803 ± 0.007 | 0.856 | 0.648 ± 0.011 | 0.849 |
+| v1, k = 80, pool negatives (top-40 pools) | 80 | 0.828 ± 0.044 | 0.861 | 0.736 ± 0.065 | 0.887 |
+| v1, k = 80, pool negatives (top-50 pools) | 80 | 0.809 ± 0.015 | 0.869 | 0.635 ± 0.066 | 0.887 |
+| v1, k = 100, pool negatives (top-40 pools) | 100 | 0.824 ± 0.052 | 0.854 | 0.736 ± 0.065 | 0.887 |
 | v1, RRF(BM25+OCR, trained dense v1), fixed size | 20 | 0.629 ± 0.019 | 0.69 | 0.453 ± 0.065 | 0.623 |
 | v2 bridge (1.6× lineages; test n = 334, 85 three-chart), BM25+OCR | 20 | 0.721 ± 0.006 | 0.82 | 0.431 ± 0.006 | 0.482 |
 | v2 bridge, BM25+OCR + image-neighbour expansion 5×2 | 30 | 0.733 ± 0.003 | 0.82 | 0.467 ± 0.007 | 0.518 |
 | v2 bridge, BM25+OCR, deeper pool | 30 | 0.744 ± 0.007 | 0.82 | 0.521 ± 0.024 | 0.624 |
 | v2 bridge, BM25+OCR, deeper pool | 40 | 0.768 ± 0.008 | 0.824 | 0.604 ± 0.025 | 0.718 |
-| **v2 bridge, k = 40, pool-aware negatives** | 40 | **0.817 ± 0.011** | **0.881** | **0.631 ± 0.006** | 0.718 |
+| v2 bridge, k = 40, v3 + pool-aware negatives (in-split) | 40 | 0.798 ± 0.015 | 0.867 | 0.596 ± 0.048 | 0.718 |
+| v2 bridge, k = 50, pool-aware negatives (top-40 pools) | 50 | 0.802 ± 0.014 | 0.866 | 0.616 ± 0.036 | 0.753 |
+| v2 bridge, k = 50, pool negatives from top-50 pools | 50 | 0.806 ± 0.016 | 0.870 | 0.620 ± 0.045 | 0.753 |
+| v2 bridge, k = 50, v3 (no pool negatives) | 50 | 0.764 ± 0.008 | 0.819 | 0.604 ± 0.030 | 0.753 |
+| v2 bridge, k = 60, pool negatives (top-40 pools) | 60 | 0.806 ± 0.018 | 0.866 | 0.631 ± 0.048 | 0.800 |
+| v2 bridge, k = 60, pool negatives (top-50 pools) | 60 | 0.813 ± 0.014 | 0.870 | 0.647 ± 0.031 | 0.800 |
+| v2 bridge, k = 80, pool negatives (top-40 pools) | 80 | 0.821 ± 0.016 | 0.865 | 0.694 ± 0.042 | 0.894 |
+| v2 bridge, k = 80, pool negatives (top-50 pools) | 80 | 0.835 ± 0.006 | 0.874 | 0.722 ± 0.024 | 0.894 |
+| v2 bridge, k = 100, pool negatives (top-40 pools; seeds 42/43 only, s44 OOM-killed) | 100 | 0.835 | 0.888 | 0.682 | 0.906 |
+| **v2 bridge, k = 100, pool negatives (top-50 pools)** | 100 | **0.841 ± 0.016** | **0.885** | **0.714 ± 0.018** | 0.906 |
 | *v2 bridge, set model v2 without coverage (reference)* | 20 | 0.577 ± 0.009 | 0.69 | 0.255 | 0.482 |
 
 ![Stage B pool depth](figures/stageb_pool_depth_test.png)
+
+![Stage B pool depth, v2](figures/stageb_pool_depth_v2_test.png)
 
 - **Deeper BM25 pools are the effective retrieval lever.** 3-chart success climbs from 0.415 to 0.541 to 0.635
   at k = 20 / 30 / 40, while 2-chart success stays at 0.87–0.88; v2 shows the same trend. At k = 30 the v3 set model reaches 0.785 overall and
   0.541 on 3-chart questions; 2-chart success drops only slightly (0.882 → 0.869) as the pool gets noisier. All
   remaining failures at k = 30 split two ways: 22 of 206 are candidate-retrieval failures shared with the oracle,
   and about 22 are set-model errors.
-- **Pool-aware negatives close part of the gap to the oracle** (`train-set --pool-sets 30`). For each train/dev
-  question, the oracle labels 30 extra candidate sets drawn from that question's BM25+OCR top-40 pool. Even
-  indices are gold charts with one chart swapped for a pool chart; odd indices are random 2/3-subsets. This adds
-  27 192 training sets, 350 of them positive. At k = 40, overall success rises from 0.809 to **0.832 ± 0.008**,
-  3-chart from 0.635 to **0.673 ± 0.011**, and 2-chart from 0.869 to 0.887. Every pool-trained seed beats every
-  v3 seed overall, and the seed spread on 3-chart narrows (0.660–0.679 vs 0.604–0.679). The remaining gap to the
-  oracle is 0.09 overall and 0.10 on 3-chart. On v2 the gain is larger: 0.768 → **0.817 ± 0.011** overall, 2-chart 0.824 → 0.881, 3-chart 0.604 → 0.631. At k = 50 (v1) it reaches 0.843 overall and 0.717 on 3-chart (oracle 0.942 / 0.849). The training sets now match the test-time candidate distribution.
-  Before, the sets came only from within-lineage candidates and gold sets with one chart swapped for a chart
-  from another lineage.
-  - *Answer level.* Higher set success doesn't buy higher answer accuracy here. With the fixed parser (see
-    below), the pool-trained selections answer 0.505 ± 0.008 vs v3's 0.511 ± 0.015 with DePlot (paired
-    Δ −0.006 [−0.029, +0.015]), and 0.532 vs 0.542 with the Qwen2.5-VL-7B table reader.
-  - On 3-chart questions, pool-trained is 0.503 vs 0.553 (DePlot) and 0.503 vs 0.566 (VLM). Both paired CIs
-    include zero: [−0.12, +0.01] and [−0.15, +0.01].
-  - An earlier, larger gap was an artifact of the parser bug.
-  - The same holds on v2 at k = 40 (VLM reader): pool-trained 0.567 ± 0.011 vs v3 0.558 ± 0.005, and 3-chart
-    0.533 vs 0.576.
-  - At v1 k = 50, the VLM reader gives 0.542 ± 0.010 (oracle 0.602). Higher set success keeps outrunning the
-    reader.
+- **Pool-aware negatives help a little, and inconsistently** (`train-set --pool-sets 30`).
+  - Setup: for each train/dev question, the oracle labels 30 extra candidate sets drawn from that question's
+    BM25+OCR top-40 pool, restricted to the question's split. Even indices are gold charts with one chart
+    swapped for a pool chart; odd indices are random 2/3-subsets. On v1 this adds 27 187 training sets, 349 of
+    them positive. Before, the sets came only from within-lineage candidates and from gold sets with one chart
+    swapped for a chart from another lineage.
+  - v1, k = 40: 0.809 → 0.814 ± 0.030 overall, 3-chart 0.635 → 0.660. Seed 44 is weak (0.782).
+  - v2: 0.768 → 0.798 ± 0.015 overall and 2-chart 0.825 → 0.867, but 3-chart is flat (0.604 → 0.596).
+  - OWID bridge (below): +0.024 overall, +0.06 on 3-chart.
+  - At k = 50 the top-40-trained models reach 0.828 / 3-chart 0.711 on v1 (oracle 0.942 / 0.849) and 0.802 /
+    0.616 on v2. Without pool negatives (v3) k = 50 gives v1 0.817 / 0.667 and v2 0.764 / 0.604, so the negatives
+    are worth +0.01 on v1 and +0.04 on v2 at this depth.
+  - Drawing the negatives from top-50 pools (`--pool-k 50`) doesn't help on v1 (0.803 at k = 50, 0.809 at k = 80)
+    but is the best v2 family from k = 50 on.
+- **Pool depth beyond 50** (stop rule: stop once 2-chart drops by more than 0.01 or 3-chart gains less than 0.01
+  per step).
+  - v1 (top-40-trained): 0.828 / 0.711 (k = 50) → 0.822 / 0.698 (k = 60) → 0.828 / 0.736 (k = 80). The k = 60 dip
+    and k = 80 recovery are both inside the seed spread (3-chart std 0.065, n = 53); 2-chart drifts 0.869 → 0.861.
+    Overall success is flat from k = 50 to k = 80. At k = 100: 0.824 ± 0.052 / 0.736, 2-chart 0.854, and the oracle
+    is unchanged from k = 80 (0.951 / 0.887), so the extra candidates add no valid sets. The stop rule ends v1 here;
+    k = 50 is the cheapest setting on the plateau. (The top-50-trained k = 100 lane was OOM-killed by the job's
+    80 GB memory limit while four evaluations ran at once, and was not re-run.)
+  - v2 keeps gaining: top-50-trained 0.806 / 0.620 (k = 50) → 0.813 / 0.647 (k = 60) → **0.835 ± 0.006 / 0.722**
+    (k = 80), with 2-chart flat at 0.870–0.874. At k = 100 it reaches **0.841 ± 0.016**, 2-chart 0.885, but 3-chart
+    slips to 0.714 (−0.008), so the stop rule ends v2 at k = 100. The top-40-trained family at k = 100 has only seeds
+    42/43 (s44 was OOM-killed): 0.835 / 0.682, vs 0.829 / 0.700 for the same seeds at k = 80.
+  - Both datasets have now plateaued: v1 at about 0.83 from k = 50, v2 at about 0.84 from k = 80.
+  - The oracle ceiling rises up to k = 80 (v1 3-chart 0.849 → 0.887; v2 0.753 → 0.800 → 0.894) and then
+    flattens (k = 100: v1 0.887, v2 0.906). The learned-to-oracle gap on 3-chart is 0.15–0.19 at every depth, so
+    beyond k = 80 the set model's discrimination, not retrieval, limits 3-chart success.
+  - k = 80 costs about 2.4 h of `evaluate-sets` per dataset for 6 set models (oracle 17–27 min, then about 19 min
+    per model including the β sweep).
+  - k = 100 needs about 2× the k = 80 work and up to 40 GB of host RAM per `evaluate-sets` process (the set
+    scorer's memo grows with k). Two of four parallel k = 100 lanes were OOM-killed by the job's 80 GB cgroup
+    limit.
+  - *Note:* `evaluate-sets` used to retrieve only `max(KS)` = 50 candidates, so any k > 50 run before 2026-10-24
+    20:30 silently used a 50-chart pool. No earlier reported number used k > 50.
+  - *Answer level.* Set success doesn't move answer accuracy, with the fixed parser (see below):
+    - v1 k = 40: pool-trained 0.515 vs v3 0.511 with DePlot, and 0.544 vs 0.542 with the Qwen2.5-VL-7B table
+      reader. 3-chart: 0.547 vs 0.553 (DePlot) and 0.560 vs 0.566 (VLM).
+    - v2 k = 40 (VLM): 0.576 ± 0.018 vs 0.558; oracle 0.590.
+    - v1 k = 50 (VLM): 0.550 ± 0.012 (oracle 0.602, gold 0.718). Higher set success keeps outrunning the reader.
+    - k = 80 (`runs/tableqa_{vlm,fix}_covpool4050_bridge{,2}_k80`; top-40-trained / top-50-trained):
+      - v1, VLM: 0.549 ± 0.019 / 0.553 ± 0.008 (oracle 0.607, gold 0.718). DePlot: 0.511 / 0.523 (oracle 0.578,
+        gold 0.617). No gain over k = 50.
+      - v2, VLM: 0.599 ± 0.011 / 0.595 ± 0.017 (oracle 0.623, gold 0.728), up from 0.576 at k = 40. DePlot:
+        0.498 / 0.489 (oracle 0.527, gold 0.620).
+      - The v2 learned selections now answer above the k = 40 oracle (0.590), but the oracle rises with the pool
+        too, and learned still trails the same-k oracle by 0.02–0.03 and gold by 0.13.
 - **Expansion now helps the learned model.** With v3 the set model converts most of a larger pool's extra ceiling
   (0.415 → 0.472, against 0.434 → 0.491 for the oracle). Before coverage features it gained nothing.
 - **v2 bridge confirms the coverage effect at scale.** Coverage lifts 3-chart success from 0.255 to 0.431 and
@@ -283,6 +338,54 @@ Results are test, k = 20, 3 seeds:
 
     Learned selections beat the oracle's on v2 3-chart questions under every reader. The oracle optimises
     validity, not readability.
+- **Where the remaining answer gap comes from** (sg008; `scripts/diagnose_extraction.py`, `runs/diag_extract_*`).
+  Every chart's extraction was compared against its true table. "Readable" means every true cell was extracted
+  within 5%. Results are v1 bridge, 960 charts; v2 (1,568 charts) agrees within 0.04.
+
+  | Chart group | DePlot readable / median error | Qwen-7B table readable / median error |
+  |---|---:|---:|
+  | All | 0.46 / 0.6% (label recall 0.97) | 0.49 / 0.9% (label recall 1.00) |
+  | Line, 1 series | 0.72 (DePlot misses labels: recall 0.88) | **0.83** |
+  | Line, 3 series | 0.47 / **0.5%** | 0.47 / 0.9% |
+  | Log axis | 0.30 | 0.38 |
+  | Grouped bars | **0.24** / 3.2% | 0.31 / 2.7% |
+
+  - Most failures are moderate imprecision, not gross errors: 5–25% max error in 77% of the VLM's unreadable
+    charts.
+  - **Reader ensemble** (`derender-merge`: cell-wise mean of both tables) raises chart readability to 0.53 / 0.55
+    (v1 / v2). Answers change inconsistently:
+    - v1 k = 40: learned v3 0.575 (VLM alone 0.542), oracle 0.617, gold 0.728.
+    - v2: learned 0.555 vs 0.558, oracle 0.584 vs 0.590, gold 0.707 vs 0.728.
+    - On v2 gold evidence, 24 answers flip to wrong and 17 to right. The flips concentrate on margin-sensitive
+      questions: scalar differences and close relative-change comparisons.
+  - **A readability prior can't help much.** Upper bound (v1 test, k = 40, VLM reader): among each pool's
+    oracle-valid sets, choosing the most readable by the *true* readability labels lifts answer accuracy only from
+    0.583 to 0.602.
+  - Some valid set is answered correctly for 0.748 of questions. That headroom is reader noise on questions whose
+    answer margin is below the reading precision, not something a selector can predict.
+  - Gold's lead on 3-chart questions (0.811 vs 0.698 for the best in-pool valid set) is retrieval: 16 / 206 test
+    questions have no valid set among the top 40.
+  - So the answer-level ceiling is set by reader precision and question margin. Readability-aware selection (plan
+    §3.2) was dropped.
+  - **Reader tweaks don't raise precision** (v1 bridge, all 960 charts; `runs/diag_extract_bridge_variants`).
+    - Setup: Qwen2.5-VL-7B with a value-precision prompt (`derender --table-prompt precise`: gridline and
+      log-axis interpolation, grouped-bar colour matching, 3 significant digits), or with 2× bicubic upscaling
+      (`--image-scale 2`, 3.2× the time).
+    - Readability is 0.50 and 0.48 vs 0.49 for the base prompt.
+    - Grouped bars: 0.30 / 0.26 vs 0.31. Log axes: 0.38 / 0.38 vs 0.38.
+    - Neither was carried to table-qa.
+  - **A 4.5× larger reader doesn't help either** (Qwen2.5-VL-32B-Instruct, same prompt, bf16, batch 8; 0.52 images/s,
+    68 GB peak; `runs/vlmtable32b_bridge2`, `runs/diag_extract32b_bridge2`).
+    - v2 bridge, all 1,568 charts: readable 0.52 vs 0.51 (7B) vs 0.48 (DePlot); median error 1.2% vs 0.9% vs 0.5%.
+      Grouped bars 0.27 vs 0.32; log axes 0.38 vs 0.40; 2-series lines 0.61 vs 0.57.
+    - Answers on the same v2 k = 80 selections (`runs/tableqa_vlm32b_covpool4050_bridge2_k80`): learned 0.561 ±
+      0.014 / 0.559 ± 0.011 (top-40 / top-50-trained) vs 0.599 / 0.595 with 7B; oracle 0.599 vs 0.623; gold 0.689
+      vs 0.728. The larger reader is about 0.04 worse at every level, mostly on numeric answers (0.08 vs 0.10).
+    - v1 bridge (960 charts, `runs/vlmtable32b_bridge`) agrees: readable 0.50 vs 0.49 (7B); answers on the k = 80
+      selections 0.539 ± 0.022 / 0.555 ± 0.007 vs 0.549 / 0.553 with 7B; oracle 0.607 for both; gold 0.665 vs 0.718.
+    - A 64-chart smoke shard had suggested +0.06 readability; on the full corpus that was sampling noise.
+    - So reader precision is not a matter of reader scale within this model family; together with the prompt and
+      upscaling variants, every reader-side fix tried so far is a negative result.
 - **A fine-tuned encoder doesn't help the set model.** Stage A fine-tuning on bridge pair labels lifts pair test
   AUPRC only from 0.763 (frozen + OCR) to 0.771. v3 set models trained on its embeddings score 0.759 ± 0.006
   overall and 0.415 on 3-chart questions, the same as the frozen encoder.
@@ -305,6 +408,43 @@ Results are test, k = 20, 3 seeds:
   query.
 - **Bug found and fixed.** Resuming a pair or set model from a checkpoint on GPU crashed: `map_location=cuda` moved
   the saved CPU RNG state onto the GPU. A CUDA-only regression test was added.
+
+### Stage B on a held-out publisher (`chartlake_lite_publisher_holdout_owid_bridge`)
+
+This applies the same bridge construction to World Bank WDI, used for train and dev, and to OWID schooling and
+cardiovascular mortality, used only for test. The dataset has 1,600 charts; test n = 756, of which 194 are
+3-chart questions. The set models are trained on World Bank questions only. Table: test, k = 40, 3 seeds (run on
+sg008).
+
+| Selection | All | 2-chart | 3-chart |
+|---|---:|---:|---:|
+| Independent top-2 | 0.270 | 0.363 | 0.000 |
+| Set model v3 (+coverage) | 0.833 ± 0.009 | 0.896 | 0.653 ± 0.039 |
+| **+ pool-aware negatives (in-split)** | **0.857 ± 0.013** | **0.906** | **0.715 ± 0.030** |
+| *Oracle set ceiling* | *0.931* | *0.957* | *0.856* |
+| First run: role words matched only World Bank wording (pool models with cross-split negatives) | 0.282 | 0.379 | 0.000 |
+
+| Answer accuracy (test, n = 756) | Top-2 | v3 | + pool negatives | Oracle | Gold |
+|---|---:|---:|---:|---:|---:|
+| DePlot | 0.176 | 0.520 ± 0.004 | 0.530 ± 0.011 | 0.534 | 0.575 |
+| Qwen2.5-VL-7B table reader | 0.200 | 0.571 ± 0.018 | **0.584 ± 0.009** | 0.603 | 0.667 |
+
+- **The set model transfers to a new publisher once its role vocabulary does.**
+  - The first run scored 0.28, no better than top-2, and never chose a 3-chart set.
+  - The cause: the coverage features flag a chart's role by the words "female" / "male" / "total" in its OCR. OWID
+    titles say "women" / "men", so every OWID chart was role-less, and P(valid) was ≈ 0 for every candidate set on
+    571 of 756 questions.
+  - "women" / "woman" / "men" were added to the role lexicon.
+  - **This fix was prompted by the test result.** It is a lexicon change, not tuning, but it is post hoc.
+  - WDI features are byte-identical under the new lexicon (checked on all seven OCR runs), so no WDI number
+    changes.
+  - The first-run row also used the old pool models, so it is not a clean ablation of the lexicon alone.
+- **Pool-aware negatives help most here:** +0.024 overall and +0.06 on 3-chart questions. The remaining gap to the
+  oracle is 0.07 overall and 0.14 on 3-chart.
+- **At the answer level, learned selection is within 0.02 of the oracle** with either reader. Gold leads by 0.06
+  (VLM), the same reader-precision gap as on WDI.
+- These questions are bridge questions, so the numbers are not directly comparable to the Stage A
+  publisher-holdout table above (non-bridge; pair selector 0.61 frozen, 0.78 fine-tuned).
 
 ### Answer-level evaluation with a derender-then-execute reader (DePlot)
 
@@ -335,6 +475,29 @@ only, the better variant there.
   counts (145 vs 162 for gold) were measured before the fix.
 - **The publisher holdout gap widened after the fix**: learned 0.381 vs oracle 0.557. The selector, not the
   reader, is the bottleneck on OWID.
+
+**Same selections with the Qwen2.5-VL-7B table reader** (sg008; `runs/tableqa_vlmtable7b_*`). Learned rows are
+3-seed means.
+
+| Evidence given to the reader | v1 mixed test | Unemployment holdout | Publisher holdout, OWID |
+|---|---:|---:|---:|
+| Independent top-2 | 0.160 | 0.136 | 0.239 |
+| Learned pair (frozen so400m; + OCR on WDI) | **0.630** | **0.671** | 0.435 |
+| **Learned pair, Stage A fine-tuned on World Bank** | — | — | **0.507** (0.522 / 0.536 / 0.462) |
+| Oracle-compatible selection | 0.655 | 0.666 | 0.639 |
+| Gold evidence | 0.670 | 0.701 | 0.642 |
+
+- **On WDI, learned ≈ oracle ≈ gold** with the better reader. The earlier DePlot gaps there were extraction noise.
+- **On OWID, Stage A fine-tuning closes about a third of the answer gap.** Learned answers go from 0.435 to 0.507,
+  against 0.639 for the oracle. Under the fixed DePlot parser the change is 0.381 → 0.466 (oracle 0.557).
+  - Seed 44 is weak here (0.462), matching its weak pair AUPRC (0.765).
+  - The remaining gap is a selector gap. The next step is Stage B with OWID bridge questions.
+- The DePlot + VLM ensemble (`runs/tableqa_ensmean_*`) moves these columns by up to 0.05 and helps none of them
+  consistently. On the unemployment holdout it is worse: learned 0.628 vs 0.671.
+
+![Answer level by reader](figures/answer_level_test.png)
+
+Bridge panels use the v3 set model at k = 40. The publisher-holdout panel uses the Stage A fine-tuned pair selector. Learned bars are 3-seed means, with whiskers showing the seed range.
 
 ### Frozen reader QA (experiment G): reader-bottlenecked, uninformative
 
@@ -521,10 +684,6 @@ python scripts/make_figures.py --data-root $R
 
 ## Next steps
 
-1. ~~Add a second indicator family~~: done in v1, with a source-family holdout. Next, add a non-WDI source
-   (OWID or Eurostat) for an organization-level holdout.
-2. **Build the style-holdout suite** (theme `soft`), reported separately from source holdout.
-3. **Scale toward 2,000–4,000 charts.** Throughput is measured, and the current pipeline would do this in well under
-   one GPU-hour.
-4. **Add frozen reader QA** (Qwen2.5-VL-3B) on oracle, top-2 and CHORD selections, to separate answer errors from
-   retrieval errors.
+The ordered plan, its status and the stop rules are in `NEXT_NODE_PLAN.md`. The earlier list here is
+done or superseded: the second family, the OWID source, the style holdout, about 1.6k-chart scale and reader QA
+are all reported above.
