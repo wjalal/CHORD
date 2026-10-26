@@ -440,9 +440,11 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
                       set_models: list[str], pair_model: str | None, splits: list[str], k: int,
                       seed: int, owner: str, expand: tuple[int, int] | None = None,
                       expand_index_rel: str | None = None, retriever: str = "bm25_ocr",
-                      dense_rel: str | None = None, dense_extra: int = 0, workers: int = 1) -> int:
+                      dense_rel: str | None = None, dense_extra: int = 0, workers: int = 1,
+                      derender_join: list[str] | None = None) -> int:
     """Stage B evaluation on BM25+OCR pools: top-2, top-3, best learned pair, pairwise-mean set
-    ablation, learned set model(s) and the oracle set ceiling. Set-model beta is tuned on dev.
+    ablation, learned set model(s), the derender-then-join baseline(s) (one per ``derender_join``
+    run) and the oracle set ceiling. Set-model and join beta are tuned on dev.
     ``workers`` > 1 forks the (CPU-only) oracle over questions before any model touches the GPU."""
     import torch
 
@@ -481,7 +483,8 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
     create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "ocr": ocr_rel, "set_models": set_models,
                                            "pair_model": pair_model, "k": k, "retriever": retriever,
                                            "dense_index": dense_rel, "dense_extra": dense_extra,
-                                           "expand": expand}, ds.dataset_hash)
+                                           "expand": expand, "derender_join": derender_join or []},
+               ds.dataset_hash)
     qmap = ds.questions_by_id()
     ranked = {s: retrieve_all(r, [q.to_public() for q in ds.questions if q.split == s], max(max(KS), k))
               for s in set(splits) | {"dev"}}
@@ -553,6 +556,11 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
     if pair is not None:  # hybrid: pair model for pairs, set model for triples (beta tuned on dev)
         for name, sc in list(scorers.items()):
             scorers[f"hybrid_{name}"] = HybridSetScorer(pair, sc)
+    for rel in derender_join or []:  # public schema-matching baseline on pixel-derived tables
+        from chord.selection.derender_join import DerenderJoinScorer
+
+        dj = DerenderJoinScorer.from_runs(data_root, ocr_rel, rel, corpus)
+        scorers[dj.name] = dj
 
     def run(split, name, fn):
         qs = [q for q in ds.questions if q.split == split]
@@ -611,6 +619,101 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
                   f"| gold2 {g.get('2', {}).get('strict_composable_success', {}).get('mean', float('nan')):.3f} "
                   f"gold3 {g.get('3', {}).get('strict_composable_success', {}).get('mean', float('nan')):.3f} "
                   f"size_acc {g.get('size_accuracy', float('nan')):.3f}")
+    return 0
+
+
+def run_llm_select(data_root: DataRoot, dataset_rel: str, ocr_rel: str, out_rel: str, owner: str, *,
+                   k: int, max_size: int, model_id: str, splits: list[str], seed: int = 42,
+                   batch_tokens: int = 32768, chunk: int = 64, offline: bool = False,
+                   prompt_version: str = "v2") -> int:
+    """LLM listwise reranker baseline on the same BM25+OCR pools and evaluator as ``evaluate`` /
+    ``evaluate-sets``: the model reads the question and each candidate's OCR transcript and names
+    ``max_size`` == 2 (exactly 2) or 3 (2-3) charts. Replies are cached per question
+    (``<split>/replies.jsonl``), so an interrupted run resumes; a finished run is never overwritten."""
+    from chord.evaluation.evaluate import compare_methods, evaluate_method, summarize
+    from chord.evaluation.run import KS, report_markdown
+    from chord.io import read_jsonl
+    from chord.retrieval.base import retrieve_all
+    from chord.retrieval.bm25 import OCRBM25Retriever
+    from chord.retrieval.ocr_optional import load_ocr
+    from chord.selection.llm_rerank import (
+        LLMListwiseSelector,
+        build_prompt,
+        now_ms,
+        selection_record,
+    )
+    from chord.selection.pair_search import select_evidence
+
+    out = data_root.path(out_rel)
+    if (out / "report.json").exists():
+        raise RunExistsError(f"{out_rel}/report.json exists")
+    if max_size not in (2, 3):
+        raise ValueError("--max-size must be 2 (exactly two charts) or 3 (two or three)")
+    ds = load_dataset(data_root, dataset_rel)
+    corpus = ds.store.public_corpus()
+    ocr = load_ocr(data_root, ocr_rel, corpus)
+    r = OCRBM25Retriever(ocr).fit_or_load(corpus)
+    sel = LLMListwiseSelector(model_id, offline=offline, version=prompt_version)
+    params = {"dataset": dataset_rel, "ocr": ocr_rel, "k": k, "max_size": max_size, "splits": splits,
+              "retriever": r.name, "selector": sel.info(), "batch_tokens": batch_tokens}
+    resume = (out / "run.json").exists()
+    create_run(data_root, out_rel, owner, params, ds.dataset_hash, exist_ok=resume)
+    report, by_split = {"params": params, "splits": {}}, {}
+    for split in splits:
+        qs = sorted((q for q in ds.questions if q.split == split), key=lambda q: q.question_id)
+        ranked = retrieve_all(r, [q.to_public() for q in qs], max(max(KS), k))
+        cand = {q.question_id: [c for c, _ in ranked[q.question_id][:k]] for q in qs}
+        prompts = {q.question_id: build_prompt(q.to_public(), cand[q.question_id], ocr, max_size,
+                                               version=prompt_version) for q in qs}
+        cache_path = out / split / "replies.jsonl"
+        cached = {}
+        if cache_path.exists():
+            cached = {x["question_id"]: x for x in read_jsonl(cache_path)
+                      if x["prompt_hash"] == stable_hash(prompts[x["question_id"]], 16)}
+        todo = [q.question_id for q in qs if q.question_id not in cached]
+        print(f"{split}: {len(qs)} questions, {len(cached)} cached, {len(todo)} to generate", flush=True)
+        for i in range(0, len(todo), chunk):
+            ids = todo[i:i + chunk]
+            t0 = now_ms()
+            replies = sel.generate([prompts[qid] for qid in ids], batch_tokens=batch_tokens)
+            ms = (now_ms() - t0) / max(1, len(ids))
+            for qid, rep in zip(ids, replies):
+                cached[qid] = {"question_id": qid, "prompt_hash": stable_hash(prompts[qid], 16),
+                               "reply": rep, "latency_ms": ms}
+            write_jsonl(cache_path, [cached[q.question_id] for q in qs if q.question_id in cached])
+            print(f"  {min(i + chunk, len(todo))}/{len(todo)} ({ms:.0f} ms/question)", flush=True)
+        name = sel.name
+        sels = {q.question_id: selection_record(q.to_public(), name, cand[q.question_id],
+                                                cached[q.question_id]["reply"], max_size,
+                                                cached[q.question_id]["latency_ms"], version=prompt_version)
+                for q in qs}
+        top2 = {q.question_id: select_evidence(q.to_public(), ranked[q.question_id][:k], None, budget=2,
+                                               method="top2") for q in qs}
+        res = {}
+        for mname, s_ in (("top2", top2), (name, sels)):
+            rows = evaluate_method(qs, ranked, s_, ds.store, KS)
+            write_jsonl(out / split / "eval" / f"{mname}_rows.jsonl", rows)
+            write_jsonl(out / split / "selections" / f"{mname}.jsonl", [to_dict(x) for _, x in sorted(s_.items())])
+            res[mname] = {"rows": rows, "summary": summarize(rows, KS, seed=seed)}
+        res[name]["paired_vs_top2_strict_success"] = compare_methods(
+            res[name]["rows"], res["top2"]["rows"], "strict_composable_success", seed=seed)
+        n_fb = sum(x.score_components["fallback"] for x in sels.values())
+        by_split[split] = res
+        report["splits"][split] = {m: {"summary": v["summary"],
+                                       "paired_vs_top2_strict_success": v.get("paired_vs_top2_strict_success")}
+                                   for m, v in res.items()}
+        report["splits"][split]["n_fallback_replies"] = n_fb
+        g = res[name]["summary"].get("by_gold_size", {})
+        print(f"== {split}: {name} strict {res[name]['summary']['metrics']['strict_composable_success']['mean']:.3f}"
+              f" | gold2 {g.get('2', {}).get('strict_composable_success', {}).get('mean', float('nan')):.3f}"
+              f" gold3 {g.get('3', {}).get('strict_composable_success', {}).get('mean', float('nan')):.3f}"
+              f" | top2 {res['top2']['summary']['metrics']['strict_composable_success']['mean']:.3f}"
+              f" | fallback replies {n_fb}/{len(qs)}", flush=True)
+    write_json(out / "report.json", report)
+    atomic_write_text(out / "report.md", report_markdown(f"LLM listwise selection: {dataset_rel}",
+                                                         {"candidate_k": k, "max_set": max_size,
+                                                          "model": model_id}, by_split))
+    finalize_run(data_root, out_rel, "completed")
     return 0
 
 
@@ -766,7 +869,8 @@ def run_reader_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel:
 def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever: str, *,
                  index_rel: str | None, splits: list[str], k: int, seed: int, owner: str,
                  overwrite: bool = False, pair_models: list[str] | None = None,
-                 ocr_rel: str | None = None, twin_density: float = 1.0) -> int:
+                 ocr_rel: str | None = None, twin_density: float = 1.0,
+                 derender_join: list[str] | None = None) -> int:
     from chord.evaluation.run import KS, report_markdown, run_methods
     from chord.retrieval.base import RandomRetriever, retrieve_all
     from chord.retrieval.bm25 import BM25Retriever
@@ -802,19 +906,25 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
     r.fit_or_load(corpus)
     params = {"dataset": dataset_rel, "retriever": r.name, "modality": r.modality, "index": index_rel,
               "splits": splits, "k": k, "budget": 2, "seed": seed, "pair_models": pair_models or [],
-              "ocr": ocr_rel, "twin_density": twin_density, "corpus_size": len(corpus)}
+              "ocr": ocr_rel, "twin_density": twin_density, "corpus_size": len(corpus),
+              "derender_join": derender_join or []}
     create_run(data_root, out_rel, owner, params, ds.dataset_hash, exist_ok=overwrite)
 
     learned, tuning = {}, {}
-    if pair_models:
+    if derender_join and not ocr_rel:
+        raise ValueError("--derender-join needs --ocr (chart roles and measure words come from OCR)")
+    if pair_models or derender_join:
         from chord.compatibility.predict import LearnedPairScorer
         from chord.evaluation.run import tune_beta
+        from chord.selection.derender_join import DerenderJoinScorer
         from chord.selection.pair_search import SelectionWeights
 
         dev_qs = [q for q in ds.questions if q.split == "dev"]
         dev_ranked = retrieve_all(r, [q.to_public() for q in dev_qs], max(max(KS), k))
-        for model_rel in pair_models:
-            scorer = LearnedPairScorer.from_run(data_root, model_rel, full_corpus)
+        scorers = [(m, LearnedPairScorer.from_run(data_root, m, full_corpus)) for m in pair_models or []]
+        scorers += [(d, DerenderJoinScorer.from_runs(data_root, ocr_rel, d, full_corpus))
+                    for d in derender_join or []]
+        for model_rel, scorer in scorers:
             beta, table = tune_beta(dev_qs, dev_ranked, corpus, ds.store, scorer, k)
             learned[scorer.name] = (scorer, SelectionWeights(beta=beta))
             tuning[scorer.name] = {"model": model_rel, "beta_tuned_on_dev": beta,

@@ -1,0 +1,266 @@
+[
+  {
+    "case": "01_top2_same_measure",
+    "question_id": "q_015347aaa0e98592",
+    "question": "Between 2016 and 2020, did female or male labor force participation rate in Mauritius grow by a larger percentage?",
+    "method": "bm25_visible_text_ocr_top2",
+    "failure_category": "redundant_same_measure",
+    "oracle_reasons": [
+      "duplicate_measure_role"
+    ],
+    "selected": [
+      {
+        "chart_id": "c_2154eefde614dc07",
+        "measure": "male_labor_force_participation",
+        "mutation": "entity_drop",
+        "gold": false
+      },
+      {
+        "chart_id": "c_b8981b6a293e257d",
+        "measure": "male_labor_force_participation",
+        "mutation": "unit_convert",
+        "gold": false
+      }
+    ],
+    "gold": [
+      "c_53122ed00e682dca",
+      "c_678f76c001fbc0c4"
+    ]
+  },
+  {
+    "case": "02_top2_invalid_twin",
+    "question_id": "q_00bafb865e141eef",
+    "question": "Which was greater in Costa Rica in 2020: female unemployment rate or male unemployment rate?",
+    "method": "bm25_visible_text_ocr_top2",
+    "failure_category": "invalid_twin_preferred",
+    "oracle_reasons": [
+      "missing_required_year"
+    ],
+    "selected": [
+      {
+        "chart_id": "c_8209b143ab04f3bd",
+        "measure": "female_unemployment",
+        "mutation": "chart_type_variant",
+        "gold": false
+      },
+      {
+        "chart_id": "c_3fe1a13ee4764e4a",
+        "measure": "male_unemployment",
+        "mutation": "time_slice",
+        "gold": false
+      }
+    ],
+    "gold": [
+      "c_c3779ec8532a7649",
+      "c_dfd71e8f05dfd33a"
+    ]
+  },
+  {
+    "case": "03_learned_success",
+    "question_id": "q_00bafb865e141eef",
+    "question": "Which was greater in Costa Rica in 2020: female unemployment rate or male unemployment rate?",
+    "method": "bm25_visible_text_ocr_learned_pair_so400m_ocr_wdi_v1_s42",
+    "failure_category": "success",
+    "oracle_reasons": [
+      "aligned_entities_years",
+      "converted_unit"
+    ],
+    "selected": [
+      {
+        "chart_id": "c_8209b143ab04f3bd",
+        "measure": "female_unemployment",
+        "mutation": "chart_type_variant",
+        "gold": false
+      },
+      {
+        "chart_id": "c_308a66224c99ad37",
+        "measure": "male_unemployment",
+        "mutation": "unit_convert",
+        "gold": false
+      }
+    ],
+    "gold": [
+      "c_c3779ec8532a7649",
+      "c_dfd71e8f05dfd33a"
+    ]
+  },
+  {
+    "case": "04_llm_same_measure",
+    "question_id": "q_015347aaa0e98592",
+    "question": "Between 2016 and 2020, did female or male labor force participation rate in Mauritius grow by a larger percentage?",
+    "method": "llm_listwise_Qwen2.5-VL-7B-Instruct",
+    "failure_category": "redundant_same_measure",
+    "oracle_reasons": [
+      "duplicate_measure_role"
+    ],
+    "selected": [
+      {
+        "chart_id": "c_678f76c001fbc0c4",
+        "measure": "female_labor_force_participation",
+        "mutation": null,
+        "gold": true
+      },
+      {
+        "chart_id": "c_f8dd6ff8951e33b9",
+        "measure": "female_labor_force_participation",
+        "mutation": "log_display",
+        "gold": false
+      }
+    ],
+    "gold": [
+      "c_53122ed00e682dca",
+      "c_678f76c001fbc0c4"
+    ]
+  },
+  {
+    "case": "05_bridge_set_success",
+    "question_id": "q_01e8ad940fe4e05d",
+    "question": "Which country among Belgium, Malawi and Tajikistan had the smallest female-minus-male gap in unemployment rate in 2019?",
+    "method": "learned_setcovpool_so400m_ocr_bridge_s42",
+    "failure_category": "success",
+    "oracle_reasons": [
+      "union_coverage",
+      "aligned_entities_years"
+    ],
+    "selected": [
+      {
+        "chart_id": "c_7e6c7cc9143f4467",
+        "measure": "female_unemployment",
+        "mutation": "log_display",
+        "gold": false
+      },
+      {
+        "chart_id": "c_0420c0999ed25e9f",
+        "measure": "male_unemployment",
+        "mutation": "entity_split",
+        "gold": true
+      },
+      {
+        "chart_id": "c_da90d04b833026ac",
+        "measure": "male_unemployment",
+        "mutation": "entity_split",
+        "gold": true
+      }
+    ],
+    "gold": [
+      "c_0420c0999ed25e9f",
+      "c_c12f183c7d42f7c1",
+      "c_da90d04b833026ac"
+    ]
+  },
+  {
+    "case": "06_bridge_set_twin",
+    "question_id": "q_f4cb98d629416a3a",
+    "question": "Which country among Azerbaijan, France and Madagascar had the largest female-minus-male gap in unemployment rate in 2020?",
+    "method": "learned_setcovpool_so400m_ocr_bridge_s42",
+    "failure_category": "invalid_twin_preferred",
+    "oracle_reasons": [
+      "measure_definition_mismatch"
+    ],
+    "selected": [
+      {
+        "chart_id": "c_02784ce523afad87",
+        "measure": "female_unemployment",
+        "mutation": null,
+        "gold": true
+      },
+      {
+        "chart_id": "c_034a8ecea5db8740",
+        "measure": "total_unemployment",
+        "mutation": "measure_swap",
+        "gold": false
+      }
+    ],
+    "gold": [
+      "c_02784ce523afad87",
+      "c_0884a53d3f31df7b",
+      "c_91a02f2929524f79"
+    ]
+  },
+  {
+    "case": "07_retrieval_miss",
+    "question_id": "q_1582e8fda463bd50",
+    "question": "Which country among Barbados, Netherlands and Peru had the largest female-to-male ratio of unemployment rate in 2020?",
+    "method": "derender_join_vlmtable7b_bridge",
+    "failure_category": "candidate_retrieval_failure",
+    "oracle_reasons": [
+      "duplicate_measure_role"
+    ],
+    "selected": [
+      {
+        "chart_id": "c_fadcaf6ea6c0ec47",
+        "measure": "female_unemployment",
+        "mutation": "log_display",
+        "gold": false
+      },
+      {
+        "chart_id": "c_61baa8e078b95a44",
+        "measure": "female_unemployment",
+        "mutation": null,
+        "gold": true
+      }
+    ],
+    "gold": [
+      "c_61baa8e078b95a44",
+      "c_9b07d6128706968a",
+      "c_9de432dd0e3c3767"
+    ]
+  },
+  {
+    "case": "08_join_role_not_visible",
+    "question_id": "q_07730080ade45664",
+    "question": "What was the difference between female and male average years of schooling in Georgia in 2020 (female minus male), in years?",
+    "method": "derender_join_vlmtable7b_pubbridge",
+    "failure_category": "redundant_same_measure",
+    "oracle_reasons": [
+      "duplicate_measure_role"
+    ],
+    "selected": [
+      {
+        "chart_id": "c_202859a6c5b0e83d",
+        "measure": "female_mean_schooling",
+        "mutation": null,
+        "gold": true
+      },
+      {
+        "chart_id": "c_a5e436ab0974a577",
+        "measure": "female_mean_schooling",
+        "mutation": "chart_type_variant",
+        "gold": false
+      }
+    ],
+    "gold": [
+      "c_202859a6c5b0e83d",
+      "c_eb157ea692726820"
+    ]
+  },
+  {
+    "case": "09_join_unit_in_title",
+    "question_id": "q_0d70e7f0e7a89821",
+    "question": "In 2020, which of Cuba, United Kingdom and Saint Lucia had the highest ratio of female to male age-standardized cardiovascular death rate?",
+    "method": "derender_join_vlmtable7b_pubbridge",
+    "failure_category": "invalid_twin_preferred",
+    "oracle_reasons": [
+      "missing_required_year"
+    ],
+    "selected": [
+      {
+        "chart_id": "c_c604b568733eebef",
+        "measure": "male_cvd_death_rate",
+        "mutation": "time_slice",
+        "gold": false
+      },
+      {
+        "chart_id": "c_12bfdea7d77f8b15",
+        "measure": "female_cvd_death_rate",
+        "mutation": "log_display",
+        "gold": false
+      }
+    ],
+    "gold": [
+      "c_007d712b06e93376",
+      "c_58b7cf4a0007f669",
+      "c_b8fb2ba90b7c5fb6"
+    ]
+  }
+]

@@ -148,7 +148,13 @@ def link_repo(data_root: DataRoot, repo_root: Path = REPO_ROOT) -> list[str]:
                 f"{target} yourself, remove it, then re-run."
             )
         else:
-            link.symlink_to(target, target_is_directory=True)
+            try:
+                link.symlink_to(target, target_is_directory=True)
+            except FileExistsError:  # a concurrent CLI process created it first
+                if not (link.is_symlink() and Path(os.readlink(link)) == target):
+                    raise
+                actions.append(f"ok      {link} -> {target} (created concurrently)")
+                continue
             actions.append(f"link    {link} -> {target}")
     return actions
 

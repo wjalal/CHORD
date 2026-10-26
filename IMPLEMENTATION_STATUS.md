@@ -325,3 +325,61 @@ Plan: `NEXT_NODE_PLAN.md`. Env: `/home/sachinde/.conda/envs/chord` (3.10.22, tor
 - **Figures.** `scripts/make_figures.py` now draws per-family pool-depth curves for v1 and v2 (v3, pool negatives
   from top-40 pools, pool negatives from top-50 pools), plus an answer-level bar figure (top-2 / learned / oracle /
   gold × DePlot / VLM).
+
+
+## Round 6 (2026-10-25, sg016 as mdalwai): strong baselines
+
+Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, torch 2.12.1+cu130, transformers
+5.12.1, torchvision 0.27.1), built by `runs/logs/q_E0_env_mdalwai.sh` and `q_E1_torchvision.sh`.
+
+- **Node setup.**
+  - The repo came from git `fc2f677`, which carries the Round 5 working tree.
+  - `runs/logs/q_common_clean.sh` now derives the env, `--owner` and the repo dir from `$USER`.
+  - `link_repo` no longer fails when two CLI processes create the repo symlinks at once (a fresh clone hit this);
+    test `test_concurrent_link_creation_is_not_an_error`.
+  - The Qwen2.5-VL processor needs torchvision, which the first env build lacked.
+- **Derender-then-join baseline** (`chord/selection/derender_join.py`, `--derender-join` on `evaluate` and
+  `evaluate-sets`).
+  - A public schema matcher over OCR titles and derendered tables; tests in `tests/test_derender_join.py`.
+  - Stage A test, 7B tables: WDI v1 1.000, unemployment holdout 0.998, OWID 0.999. With DePlot tables: 0.976 /
+    0.985 / 0.993. Learned so400m(+OCR): 0.903 / 0.886–0.892 / 0.610.
+  - Stage B test, 7B tables: v1 bridge k = 50 0.922 / 3-chart 0.811 (learned 0.828 / 0.711, oracle 0.942 / 0.849);
+    OWID bridge k = 40 0.894 / 0.747 (learned 0.857 / 0.715); v2 bridge k = 80 0.946 / 0.859 (learned 0.835 / 0.722,
+    oracle 0.961 / 0.894). With DePlot tables: 0.825 / 0.623, 0.851 / 0.655 and 0.859 / 0.682.
+    32B tables are identical to 7B on v1.
+  - Against the oracle on every Stage A test-pool pair: precision 1.000, and recall 0.81–1.00 depending on the
+    reader.
+  - Failure modes, OWID bridge (7B tables), 28 oracle-solvable misses:
+    - 22: the 3B OCR transcript of a dark-themed schooling chart omits the role word that its title shows.
+    - 3: OCR merges the unit into the title line, so the measure-word check rejects a valid chart.
+    - 3: other causes.
+    - Gallery panels `08` and `09` show the first two (`scripts/failure_gallery.py`).
+  - Two rules were fixed during development:
+    - Role words are read from the OCR title line only, because the legend entry "Isle of Man" made "total" charts
+      male. This was found on WDI v1 test pools.
+    - Indexed series may not be unioned with others. This changed no selection: there were 0 such selections in
+      `evalsets_djoin_bridge_k50`.
+- **LLM listwise reranker** (`chord/selection/llm_rerank.py`, `llm-select`; tests in `tests/test_llm_rerank.py`).
+  - Qwen2.5-VL as a text LLM over the candidates' OCR.
+  - v1 (numbers only), 7B: Stage A 0.398 / 0.365 / 0.234 (WDI v1 / holdout / OWID); Stage B 0.320 / 0.299 /
+    0.228 (v1 / v2 / OWID bridge), with almost no 3-chart sets.
+  - v2 (reason, then an "Answer:" line) needed a 1024-token budget. At 384, 54 / 206 replies were truncated
+    (`llm7b_v2_wdi_v1_k20_maxtok384_INVALID`, strict 0.650 despite that).
+  - 32B v1 is invalid: it reasoned despite "numbers only" and was cut off at 24 tokens.
+  - v2 (1024 tokens), 7B: Stage A 0.728 / 0.730 / 0.655; Stage B 0.515 / 0.503 / 0.476 (v1 / v2 / OWID bridge),
+    3-chart ≤ 0.038. Fallback replies: 10 / 31 / 43 and 45 / 96 / 209; long lists exhaust the budget.
+  - v2, 32B: Stage A 0.927 / 0.914 / 0.886, above the learned pair model on all three (no training needed).
+    Stage B v1 bridge 0.709 / 2-chart 0.882 / 3-chart 0.208, against the learned set model's 0.828 / 0.711.
+    The OWID bridge 32B run was still going when the allocation ended (`runs/llm32b_v2_pubbridge_k40`, replies
+    cached and resumable). v2 bridge 32B was not run.
+- **Reproduction.** `scripts/report_tables.py` rebuilds the Stage A / Stage B tables from pinned run dirs.
+  `scripts/reproduce_preliminary.sh` runs it together with `make_figures.py` (the Phase 4 gate, `PROMPT.md` §13).
+- **Known issue, not fixed.** `table_reader.chart_role` reads role words from the whole OCR text, so a "total" chart
+  whose legend lists Isle of Man is read as male. It only affects answers on sets that are already invalid, so the
+  reported answer-level numbers for valid evidence are unaffected.
+- **Interpretation.** On clean synthetic renderings with template questions, explicit extraction recovers the
+  compatibility signal completely. See the report section "Strong baselines" and `NEXT_NODE_PLAN.md` for what
+  follows.
+- **Positioning (user decision, end of sg016): method paper.** The next step is test tracks that break the
+  join's assumptions (paraphrased questions, degraded titles, unseen twin families, then real charts). The plan
+  is in `NEXT_NODE_PLAN.md` §2.

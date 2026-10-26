@@ -65,3 +65,23 @@ def test_layout_marker(tmp_path):
     dr.ensure_layout()
     assert (dr.root / ".chord_storage.json").exists()
     assert (dr.data / "datasets").is_dir() and (dr.cache / "huggingface").is_dir()
+
+
+def test_concurrent_link_creation_is_not_an_error(tmp_path, monkeypatch):
+    """Two CLI processes started together both see no link and race to create it (sg016)."""
+    import pathlib
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    dr = DataRoot(tmp_path / "node")
+    dr.ensure_layout()
+    real = pathlib.Path.symlink_to
+
+    def racing(self, target, target_is_directory=False):
+        real(self, target, target_is_directory)  # the other process wins the race ...
+        raise FileExistsError(17, "File exists", str(self))  # ... so ours fails
+
+    monkeypatch.setattr(pathlib.Path, "symlink_to", racing)
+    actions = link_repo(dr, repo)
+    assert all("created concurrently" in a for a in actions)
+    assert os.readlink(repo / "runs") == str(dr.root / "runs")

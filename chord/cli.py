@@ -189,7 +189,7 @@ def cmd_evaluate(args) -> int:
     return run_evaluate(dr, args.dataset, args.output_dir, args.retriever, index_rel=args.index,
                         splits=args.splits, k=args.k, seed=args.seed, owner=args.owner,
                         overwrite=args.overwrite, pair_models=args.pair_model, ocr_rel=args.ocr,
-                        twin_density=args.twin_density)
+                        twin_density=args.twin_density, derender_join=args.derender_join)
 
 
 def cmd_encode_ocr_text(args) -> int:
@@ -265,6 +265,16 @@ def cmd_train_set(args) -> int:
                          device=args.device, coverage_ocr_rel=args.coverage_ocr)
 
 
+def cmd_llm_select(args) -> int:
+    dr = _open(args)  # before importing transformers, so HF_HOME points into the data root
+    from chord.jobs import run_llm_select
+
+    return run_llm_select(dr, args.dataset, args.ocr, args.output_dir, args.owner, k=args.k,
+                          max_size=args.max_size, model_id=args.model_id, splits=args.splits,
+                          seed=args.seed, batch_tokens=args.batch_tokens, offline=args.offline,
+                          prompt_version=args.prompt_version)
+
+
 def cmd_evaluate_sets(args) -> int:
     dr = _open(args)
     from chord.jobs import run_evaluate_sets
@@ -275,7 +285,8 @@ def cmd_evaluate_sets(args) -> int:
                              splits=args.splits, k=args.k, seed=args.seed, owner=args.owner,
                              expand=expand, expand_index_rel=args.expand_index,
                              retriever=args.retriever, dense_rel=args.dense_index,
-                             dense_extra=args.dense_extra, workers=args.workers)
+                             dense_extra=args.dense_extra, workers=args.workers,
+                             derender_join=args.derender_join)
 
 
 def cmd_train_retriever(args) -> int:
@@ -449,6 +460,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--overwrite", action="store_true")
     s.add_argument("--pair-model", action="append", default=None,
                    help="train-pair run dir; repeatable. Selector beta is tuned on dev only")
+    s.add_argument("--derender-join", action="append", default=None,
+                   help="derender run dir: add the derender-then-join baseline on its tables (repeatable)")
     s.set_defaults(fn=cmd_evaluate)
 
     s = sub.add_parser("ocr", help="transcribe visible chart text from pixels with a frozen VLM")
@@ -556,7 +569,26 @@ def build_parser() -> argparse.ArgumentParser:
                    help="append this many new --dense-index candidates below the pool (union pool)")
     s.add_argument("--workers", type=int, default=1,
                    help="CPU processes for the oracle set ceiling (selections are identical to serial)")
+    s.add_argument("--derender-join", action="append", default=None,
+                   help="derender run dir: add the derender-then-join baseline on its tables (repeatable)")
     s.set_defaults(fn=cmd_evaluate_sets)
+
+    s = sub.add_parser("llm-select", help="baseline: LLM listwise reranker over candidates' OCR text")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--ocr", required=True, help="ocr run dir (BM25 pools and the candidate descriptions)")
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--k", type=int, default=20)
+    s.add_argument("--max-size", type=int, choices=[2, 3], default=2, help="2: exactly two charts; 3: two or three")
+    s.add_argument("--model-id", default="Qwen/Qwen2.5-VL-7B-Instruct")
+    s.add_argument("--splits", nargs="+", default=["test"])
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--batch-tokens", type=int, default=32768)
+    s.add_argument("--prompt-version", choices=["v1", "v2"], default="v2",
+                   help="v1: numbers only (24 tokens); v2: brief reasoning, then an Answer: line (1024 tokens)")
+    s.add_argument("--offline", action="store_true")
+    s.set_defaults(fn=cmd_llm_select)
 
     s = sub.add_parser("train-retriever", help="contrastive retrieval fine-tuning of SigLIP2 (top layers)")
     _add_storage(s)

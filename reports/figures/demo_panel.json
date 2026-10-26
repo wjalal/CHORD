@@ -1,0 +1,40 @@
+{
+  "question_id": "q_00bafb865e141eef",
+  "question": "Which was greater in Costa Rica in 2020: female unemployment rate or male unemployment rate?",
+  "gold_answer": "female_unemployment",
+  "rows": [
+    {
+      "method": "Independent top-2",
+      "selected": [
+        "c_8209b143ab04f3bd",
+        "c_3fe1a13ee4764e4a"
+      ],
+      "valid": false,
+      "compatibility": null,
+      "reader_answer": "",
+      "correct": false
+    },
+    {
+      "method": "CHORD learned pair (so400m + OCR, seed 42)",
+      "selected": [
+        "c_8209b143ab04f3bd",
+        "c_308a66224c99ad37"
+      ],
+      "valid": true,
+      "compatibility": 0.9983406066894531,
+      "reader_answer": "female",
+      "correct": true
+    },
+    {
+      "method": "Derender-then-join (7B tables)",
+      "selected": [
+        "c_8209b143ab04f3bd",
+        "c_308a66224c99ad37"
+      ],
+      "valid": true,
+      "compatibility": 1.0,
+      "reader_answer": "female",
+      "correct": true
+    }
+  ]
+}
