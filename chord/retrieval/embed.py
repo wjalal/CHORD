@@ -158,3 +158,33 @@ class CachedEmbeddingRetriever(Retriever):
             raise IndexMismatchError("question text not in the query cache; re-run encode")
         scores = self.emb @ self.queries[key]
         return rank(dict(zip(self.ids, scores.tolist())), k)
+
+    def add_queries(self, data_root: DataRoot, run_rel: str) -> int:
+        """Add question vectors from an ``encode-queries`` run (e.g. a paraphrased test split) made with
+        this index's encoder. Existing entries are kept. Returns the number added."""
+        run_dir = data_root.path(run_rel)
+        m = read_json(run_dir / "query_manifest.json")
+        for name, digest in m["files"].items():
+            if sha256_file(run_dir / name) != digest:
+                raise IndexMismatchError(f"{run_rel}/{name} does not match query_manifest.json")
+        mine = self.manifest["encoder_info"]
+        if (m["model_id"], m["revision"]) != (mine["model_id"], mine["revision"]):
+            raise IndexMismatchError(f"{run_rel} used {m['model_id']}@{m['revision']}, not this index's encoder")
+        qv = np.load(run_dir / "queries.npy").astype(np.float32)
+        before = len(self.queries)
+        for key, v in zip(read_json(run_dir / "query_ids.json"), qv):
+            self.queries.setdefault(key, v)
+        return len(self.queries) - before
+
+
+def write_query_run(data_root: DataRoot, questions: list[PublicQuestion], run_rel: str, encoder,
+                    index_rel: str) -> dict:
+    """Question vectors only (no chart images), for a dataset whose charts are already in ``index_rel``."""
+    out = encode_queries(data_root, questions, run_rel, encoder)
+    run_dir = data_root.path(run_rel)
+    info = encoder.info()
+    record = {"index_rel": index_rel, "model_id": info["model_id"], "revision": info["revision"],
+              "dtype": info.get("dtype"), **out,
+              "files": {n: sha256_file(run_dir / n) for n in ("queries.npy", "query_ids.json")}}
+    write_json(run_dir / "query_manifest.json", record)
+    return record

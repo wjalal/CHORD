@@ -73,3 +73,66 @@ def test_selector_picks_a_joinable_set_and_rejects_private_questions():
     assert rec.selected_chart_ids == ["f", "m_part0", "m_part1"]
     with pytest.raises(TypeError):
         SCORER.score_sets(object(), "difference_ratio", [("f", "m")])
+
+
+def test_llm_parse_links_a_paraphrased_measure_and_reads_its_years():
+    from chord.selection.question_parse import measure_names, parse_reply
+
+    ocr = {c: o for c, (o, _) in CHARTS.items()}
+    measures = [t for _, t in measure_names(ocr, min_charts=1)]
+    i = next(n for n, t in enumerate(measures, 1) if t == {"life", "expectancy", "birth"})
+    para = PublicQuestion("q9", "From 2016 to 2020, did the expected lifespan of newborn girls or boys in Spain "
+                                "rise by more, in percent?")
+    plain = DerenderJoinScorer(ocr, {c: d for c, (_, d) in CHARTS.items()})
+    assert not plain.joinable(para, ["f", "m"])  # "life expectancy at birth" is not in the question
+    parsed = parse_reply(f"measure: {i}\nyears: 2016, 2020\nchange: yes", len(measures))
+    assert parsed == {"measure": i, "years": [2016, 2020], "change": True}
+    sc = DerenderJoinScorer(ocr, {c: d for c, (_, d) in CHARTS.items()}, parses={para.question: parsed},
+                            measures=measures)
+    assert sc.joinable(para, ["f", "m"]) and sc.joinable(para, ["f", "m_idx"])  # relative change: index ok
+    assert not sc.joinable(para, ["f", "f_unemp"])
+    assert parse_reply("measure: 99\nyears: none\nchange: maybe", len(measures)) == \
+        {"measure": None, "years": [], "change": None}
+
+
+def test_posthoc_relative_markers_flag_owid_change_charts_only_when_enabled():
+    ocr = "Change in female labor force participation rate 2016 to 2020\n+20%\n+10%\n0%\nFrance\nSpain"
+    table = _table("", [("France", (0.0, 5.0)), ("Spain", (0.0, -2.0))])
+    assert not chart_schema(ocr, table).indexed
+    s = chart_schema(ocr, table, relative_markers=True)
+    assert s.indexed and "change" not in s.concept and s.role == "female"
+    plain = "Female labor force participation rate 2016 to 2020\n60%\n50%\nFrance\nSpain"
+    assert not chart_schema(plain, table, relative_markers=True).indexed
+
+
+def test_vlm_schema_replaces_ocr_rules_for_role_relative_and_measure():
+    from chord.retrieval.derender import parse_schema
+
+    reply = "group: women\nvalues: relative\nmeasure: labor force participation rate\nyears: 2016, 2020"
+    assert parse_schema(reply)["role"] == "female"
+    assert parse_schema("group: total")["role"] is None and parse_schema("group: men")["role"] == "male"
+    v = parse_schema("group: female\nvalues: relative\nmeasure: Labor force participation rate.\nyears: 2016 to 2020")
+    assert v == {"role": "female", "relative": True, "measure": "labor force participation rate",
+                 "years": [2016, 2020]}
+    ocr = "Change in female labor force participation rate 2016 to 2020\n+20%\nFrance\nSpain"
+    table = _table("", [("France", (0.0, 5.0)), ("Spain", (0.0, -2.0))])
+    s = chart_schema(ocr, table, vlm=v)
+    assert s.indexed and s.role == "female" and s.concept == {"labor", "force", "participation", "rate"}
+    absolute = chart_schema(ocr, table, vlm={**v, "relative": False, "role": "male"})
+    assert not absolute.indexed and absolute.role == "male"
+
+
+def test_parse_schema_reads_bare_positional_answers():
+    from chord.retrieval.derender import parse_schema
+
+    assert parse_schema("male\nrelative\nsurvival rate\n2016 to 2020") == {
+        "role": "male", "relative": True, "measure": "survival rate", "years": [2016, 2020]}
+    assert parse_schema("total\nabsolute\nlife expectancy\n2016-2020")["role"] is None
+
+
+def test_parse_schema_reads_prompt_v2_answers():
+    from chord.retrieval.derender import parse_schema
+
+    v = parse_schema("group: male\ny-axis: levels\nmeasure: labor force participation rate\nyears: 2016 to 2018")
+    assert v == {"role": "male", "relative": False, "measure": "labor force participation rate", "years": [2016, 2018]}
+    assert parse_schema("group: female\ny-axis: changes\nmeasure: x\nyears: 2016")["relative"] is True

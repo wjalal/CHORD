@@ -1,0 +1,19 @@
+# Track T4a: real-renderer charts. Test charts are OWID's own grapher exports (chord/data/owid_grapher.py),
+# with exact ground truth from the same charts' CSVs. Train/dev are World Bank WDI families rendered by our
+# renderer (life expectancy, unemployment; labor force is left out because the grapher families include it),
+# plus a small in-domain train split: 20% of the grapher lineages. Dev stays WDI-only.
+source: multi
+snapshots: {world_bank: wdi_2026-10-23, owid_grapher: owidg_2026-10-26}
+dataset_name: chartlake_lite_owidgrapher
+indicator_families: [life_expectancy, unemployment]
+grapher_families: [labor_force, informal_employment, survival_65]  # smoking, retirement: no complete 2016-2020 groups
+grapher_max_families: 16
+holdout_family: owidg_
+holdout_train_ratio: 0.2
+seed: 42
+n_families: 40
+n_entities: 3
+years: [2016, 2020]
+max_twins_per_chart: null
+themes: [plain, grid, dark, mono]
+holdout_themes: [soft]

@@ -42,11 +42,13 @@ def source_family(lineage_group: str) -> str:
 
 
 def assign_family_holdout(groups: Iterable[str], holdout_family: str, seed: int,
-                          dev_ratio: float = 0.15) -> dict[str, str]:
+                          dev_ratio: float = 0.15, holdout_train_ratio: float = 0.0) -> dict[str, str]:
     """Every lineage of ``holdout_family`` -> test; the other families' lineages -> train/dev.
 
     This tests transfer to an unseen indicator family (source holdout), unlike the default
-    lineage split where all families appear in every split.
+    lineage split where all families appear in every split. ``holdout_train_ratio`` moves that share
+    of the held-out lineages (seeded, at least one if > 0) to train instead: a small in-domain train
+    split, as in track T4a. Dev stays out-of-domain, so selector tuning never sees the held-out source.
     """
     groups = sorted(set(groups))
 
@@ -61,7 +63,11 @@ def assign_family_holdout(groups: Iterable[str], holdout_family: str, seed: int,
     if len(rest) < 2:
         raise ValueError("family holdout needs at least two non-holdout lineages for train/dev")
     n_dev = max(1, round(len(rest) * dev_ratio))
-    out = {g: "test" for g in test}
+    test = sorted(test, key=lambda g: stable_hash([seed, "holdout_train", g]))
+    n_in = max(1, round(len(test) * holdout_train_ratio)) if holdout_train_ratio > 0 else 0
+    if n_in >= len(test):
+        raise ValueError("holdout_train_ratio leaves no held-out lineage for test")
+    out = {g: ("train" if k < n_in else "test") for k, g in enumerate(test)}
     out.update({g: ("dev" if k < n_dev else "train") for k, g in enumerate(rest)})
     return out
 

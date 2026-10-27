@@ -37,6 +37,21 @@ def _peak_gpu_mb() -> float | None:
         return None
 
 
+def pool_texts(data_root: DataRoot, ds, pool_dataset_rel: str | None):
+    """``qs -> PublicQuestions`` used to build candidate pools. By default each question's own text; with
+    ``pool_dataset_rel`` (retrieval-controlled diagnostic for a derived track such as T1), the text of the
+    same question id in that dataset, which must have the same ids and gold sets. Selectors still read
+    ``ds``'s own text."""
+    if not pool_dataset_rel:
+        return lambda qs: [q.to_public() for q in qs]
+    other = load_dataset(data_root, pool_dataset_rel).questions_by_id()
+    for q in ds.questions:
+        o = other.get(q.question_id)
+        if o is None or o.gold_chart_ids != q.gold_chart_ids or o.split != q.split:
+            raise ValueError(f"{pool_dataset_rel} does not pair question by question with {ds.dataset_rel}")
+    return lambda qs: [other[q.question_id].to_public() for q in qs]
+
+
 def run_encode(data_root: DataRoot, dataset_rel: str, run_rel: str, owner: str, *, ledger_path: str,
                model_id: str, revision: str = "main", device: str = "auto", dtype: str = "float16",
                batch_size: int = 64, shard_size: int = 512, max_shards: int | None = None,
@@ -123,7 +138,7 @@ def run_train_pair(data_root: DataRoot, dataset_rel: str, index_rel: str, run_re
                    dry_run: bool = False, max_steps: int | None = None) -> int:
     import torch
 
-    from chord.compatibility.labels import build_pair_data, load_index
+    from chord.compatibility.labels import build_pair_data, dropped_train_lineages, load_index
     from chord.compatibility.train import (best_threshold, fit_temperature, grouped, pair_metrics,
                                            predict_logits, sigmoid, train_pair_model)
 
@@ -132,10 +147,12 @@ def run_train_pair(data_root: DataRoot, dataset_rel: str, index_rel: str, run_re
     ds = load_dataset(data_root, dataset_rel)
     index = load_index(data_root, ds, index_rel)
     text_vecs = load_chart_texts(data_root, index_rel, index.ids) if cfg.use_ocr_text else None
+    drop = dropped_train_lineages(ds, cfg.exclude_lineage_prefix, cfg.keep_lineages)
     data = {s: build_pair_data(data_root, ds, index, s,
                                exclude_invalid_twins=cfg.exclude_invalid_twins and s == "train",
                                exclude_twin_negatives=cfg.exclude_twin_negatives and s == "train",
-                               text_vecs=text_vecs)
+                               text_vecs=text_vecs,
+                               drop_lineages=drop if s == "train" else None)
             for s in ("train", "dev", "test")}
     decision = BudgetLedger.load(ledger_path).check(owner, planned_hours)
     plan = {"job": "train-pair", "owner": owner, "dataset": dataset_rel, "dataset_hash": ds.dataset_hash,
@@ -231,6 +248,8 @@ def run_ocr(data_root: DataRoot, dataset_rel: str, run_rel: str, owner: str, *, 
         from chord.retrieval.derender import DeplotTranscriber as VLMTranscriber  # noqa: N814
     elif kind == "vlm_table":
         from chord.retrieval.derender import VLMTableTranscriber as VLMTranscriber  # noqa: N814
+    elif kind == "vlm_schema":
+        from chord.retrieval.derender import VLMSchemaTranscriber as VLMTranscriber  # noqa: N814
 
     ds = load_dataset(data_root, dataset_rel)
     corpus = ds.store.public_corpus()
@@ -400,6 +419,15 @@ def run_train_set(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel
                 write_jsonl(path, extra)
             print(f"{s}: +{len(extra)} pool sets ({sum(r['label'] for r in extra)} positive)")
             rows[s] = rows[s] + extra
+    if cfg.exclude_lineage_prefix:  # zero-shot / few-shot runs: drop (all but keep_lineages of) these lineages
+        from chord.compatibility.labels import dropped_train_lineages
+
+        drop = dropped_train_lineages(ds, cfg.exclude_lineage_prefix, cfg.keep_lineages)
+        lineage = {q.question_id: q.lineage_group for q in ds.questions}
+        before = len(rows["train"])
+        rows["train"] = [r for r in rows["train"] if lineage[r["question_id"]] not in drop]
+        print(f"train: dropped {before - len(rows['train'])} sets from {len(drop)} lineages "
+              f"{cfg.exclude_lineage_prefix}* (kept {cfg.keep_lineages})")
     run_dir = data_root.path(run_rel)
     if (run_dir / "run.json").exists() and read_json(run_dir / "run.json")["status"] == "completed":
         print(f"{run_rel} already complete")
@@ -441,7 +469,9 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
                       seed: int, owner: str, expand: tuple[int, int] | None = None,
                       expand_index_rel: str | None = None, retriever: str = "bm25_ocr",
                       dense_rel: str | None = None, dense_extra: int = 0, workers: int = 1,
-                      derender_join: list[str] | None = None) -> int:
+                      derender_join: list[str] | None = None, query_runs: list[str] | None = None,
+                      pool_dataset: str | None = None, join_parse: str | None = None,
+                      join_posthoc_rel: bool = False, join_vlm: tuple[str, str] | None = None) -> int:
     """Stage B evaluation on BM25+OCR pools: top-2, top-3, best learned pair, pairwise-mean set
     ablation, learned set model(s), the derender-then-join baseline(s) (one per ``derender_join``
     run) and the oracle set ceiling. Set-model and join beta are tuned on dev.
@@ -483,10 +513,14 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
     create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "ocr": ocr_rel, "set_models": set_models,
                                            "pair_model": pair_model, "k": k, "retriever": retriever,
                                            "dense_index": dense_rel, "dense_extra": dense_extra,
-                                           "expand": expand, "derender_join": derender_join or []},
+                                           "expand": expand, "derender_join": derender_join or [],
+                                           "query_runs": query_runs or [], "pool_dataset": pool_dataset,
+                                           "join_parse": join_parse, "join_posthoc_rel": join_posthoc_rel,
+                                           "join_vlm": list(join_vlm) if join_vlm else None},
                ds.dataset_hash)
     qmap = ds.questions_by_id()
-    ranked = {s: retrieve_all(r, [q.to_public() for q in ds.questions if q.split == s], max(max(KS), k))
+    pool_q = pool_texts(data_root, ds, pool_dataset)
+    ranked = {s: retrieve_all(r, pool_q([q for q in ds.questions if q.split == s]), max(max(KS), k))
               for s in set(splits) | {"dev"}}
     # Explicit candidate expansion (restoration): top-k plus image-embedding neighbours of the top
     # `seeds` candidates, appended below them. Public inputs only; reported as a larger pool.
@@ -548,19 +582,28 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
     for m in set_models:
         ck = torch.load(data_root.path(f"{m}/set_model.pt"), map_location="cpu", weights_only=False)
         index = load_index(data_root, ds, ck["index_rel"])
+        for rel in query_runs or []:
+            index.add_queries(data_root, rel)
         tv = load_chart_texts(data_root, ck["index_rel"], index.ids) if ck["model_config"]["text_dim"] else None
         if ck["model_config"].get("cov_dim") and ck.get("coverage_ocr_rel") != ocr_rel:
             raise RuntimeError(f"{m} coverage features came from {ck.get('coverage_ocr_rel')}, not {ocr_rel}")
         scorers[f"learned_{Path(m).name}"] = LearnedSetScorer(data_root, m, index, tv, coverage=coverage)
-    pair = LearnedPairScorer.from_run(data_root, pair_model, corpus) if pair_model else None
+    pair = LearnedPairScorer.from_run(data_root, pair_model, corpus, query_runs=query_runs) if pair_model else None
     if pair is not None:  # hybrid: pair model for pairs, set model for triples (beta tuned on dev)
         for name, sc in list(scorers.items()):
             scorers[f"hybrid_{name}"] = HybridSetScorer(pair, sc)
     for rel in derender_join or []:  # public schema-matching baseline on pixel-derived tables
         from chord.selection.derender_join import DerenderJoinScorer
 
-        dj = DerenderJoinScorer.from_runs(data_root, ocr_rel, rel, corpus)
-        scorers[dj.name] = dj
+        for parse_rel in [None] + ([join_parse] if join_parse else []):
+            for rel_markers in [False] + ([True] if join_posthoc_rel else []):
+                dj = DerenderJoinScorer.from_runs(data_root, ocr_rel, rel, corpus, parse_rel=parse_rel,
+                                                  relative_markers=rel_markers)
+                scorers[dj.name] = dj
+        if join_vlm:  # chart side read by a VLM, question side linked to the VLM's measure names
+            dj = DerenderJoinScorer.from_runs(data_root, ocr_rel, rel, corpus, parse_rel=join_vlm[1],
+                                              schema_rel=join_vlm[0])
+            scorers[dj.name] = dj
 
     def run(split, name, fn):
         qs = [q for q in ds.questions if q.split == split]
@@ -625,7 +668,7 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
 def run_llm_select(data_root: DataRoot, dataset_rel: str, ocr_rel: str, out_rel: str, owner: str, *,
                    k: int, max_size: int, model_id: str, splits: list[str], seed: int = 42,
                    batch_tokens: int = 32768, chunk: int = 64, offline: bool = False,
-                   prompt_version: str = "v2") -> int:
+                   prompt_version: str = "v2", pool_dataset: str | None = None) -> int:
     """LLM listwise reranker baseline on the same BM25+OCR pools and evaluator as ``evaluate`` /
     ``evaluate-sets``: the model reads the question and each candidate's OCR transcript and names
     ``max_size`` == 2 (exactly 2) or 3 (2-3) charts. Replies are cached per question
@@ -654,14 +697,16 @@ def run_llm_select(data_root: DataRoot, dataset_rel: str, ocr_rel: str, out_rel:
     ocr = load_ocr(data_root, ocr_rel, corpus)
     r = OCRBM25Retriever(ocr).fit_or_load(corpus)
     sel = LLMListwiseSelector(model_id, offline=offline, version=prompt_version)
+    pool_q = pool_texts(data_root, ds, pool_dataset)
     params = {"dataset": dataset_rel, "ocr": ocr_rel, "k": k, "max_size": max_size, "splits": splits,
-              "retriever": r.name, "selector": sel.info(), "batch_tokens": batch_tokens}
+              "retriever": r.name, "selector": sel.info(), "batch_tokens": batch_tokens,
+              "pool_dataset": pool_dataset}
     resume = (out / "run.json").exists()
     create_run(data_root, out_rel, owner, params, ds.dataset_hash, exist_ok=resume)
     report, by_split = {"params": params, "splits": {}}, {}
     for split in splits:
         qs = sorted((q for q in ds.questions if q.split == split), key=lambda q: q.question_id)
-        ranked = retrieve_all(r, [q.to_public() for q in qs], max(max(KS), k))
+        ranked = retrieve_all(r, pool_q(qs), max(max(KS), k))
         cand = {q.question_id: [c for c, _ in ranked[q.question_id][:k]] for q in qs}
         prompts = {q.question_id: build_prompt(q.to_public(), cand[q.question_id], ocr, max_size,
                                                version=prompt_version) for q in qs}
@@ -870,7 +915,9 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
                  index_rel: str | None, splits: list[str], k: int, seed: int, owner: str,
                  overwrite: bool = False, pair_models: list[str] | None = None,
                  ocr_rel: str | None = None, twin_density: float = 1.0,
-                 derender_join: list[str] | None = None) -> int:
+                 derender_join: list[str] | None = None, query_runs: list[str] | None = None,
+                 pool_dataset: str | None = None, join_parse: str | None = None,
+                 join_posthoc_rel: bool = False, join_vlm: tuple[str, str] | None = None) -> int:
     from chord.evaluation.run import KS, report_markdown, run_methods
     from chord.retrieval.base import RandomRetriever, retrieve_all
     from chord.retrieval.bm25 import BM25Retriever
@@ -907,7 +954,10 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
     params = {"dataset": dataset_rel, "retriever": r.name, "modality": r.modality, "index": index_rel,
               "splits": splits, "k": k, "budget": 2, "seed": seed, "pair_models": pair_models or [],
               "ocr": ocr_rel, "twin_density": twin_density, "corpus_size": len(corpus),
-              "derender_join": derender_join or []}
+              "derender_join": derender_join or [], "query_runs": query_runs or [], "pool_dataset": pool_dataset,
+              "join_parse": join_parse, "join_posthoc_rel": join_posthoc_rel,
+              "join_vlm": list(join_vlm) if join_vlm else None}
+    pool_q = pool_texts(data_root, ds, pool_dataset)
     create_run(data_root, out_rel, owner, params, ds.dataset_hash, exist_ok=overwrite)
 
     learned, tuning = {}, {}
@@ -920,10 +970,16 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
         from chord.selection.pair_search import SelectionWeights
 
         dev_qs = [q for q in ds.questions if q.split == "dev"]
-        dev_ranked = retrieve_all(r, [q.to_public() for q in dev_qs], max(max(KS), k))
-        scorers = [(m, LearnedPairScorer.from_run(data_root, m, full_corpus)) for m in pair_models or []]
-        scorers += [(d, DerenderJoinScorer.from_runs(data_root, ocr_rel, d, full_corpus))
-                    for d in derender_join or []]
+        dev_ranked = retrieve_all(r, pool_q(dev_qs), max(max(KS), k))
+        scorers = [(m, LearnedPairScorer.from_run(data_root, m, full_corpus, query_runs=query_runs))
+                   for m in pair_models or []]
+        scorers += [(d, DerenderJoinScorer.from_runs(data_root, ocr_rel, d, full_corpus, parse_rel=pr,
+                                                     relative_markers=rm))
+                    for d in derender_join or [] for pr in [None] + ([join_parse] if join_parse else [])
+                    for rm in [False] + ([True] if join_posthoc_rel else [])]
+        scorers += [(d, DerenderJoinScorer.from_runs(data_root, ocr_rel, d, full_corpus, parse_rel=join_vlm[1],
+                                                     schema_rel=join_vlm[0]))
+                    for d in (derender_join or []) if join_vlm]
         for model_rel, scorer in scorers:
             beta, table = tune_beta(dev_qs, dev_ranked, corpus, ds.store, scorer, k)
             learned[scorer.name] = (scorer, SelectionWeights(beta=beta))
@@ -935,7 +991,7 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
                             "index_hash": r.index_hash(), "tuning": tuning, "splits": {}}
     for split in splits:
         qs = [q for q in ds.questions if q.split == split]
-        ranked = retrieve_all(r, [q.to_public() for q in qs], max(max(KS), k))
+        ranked = retrieve_all(r, pool_q(qs), max(max(KS), k))
         write_jsonl(out / split / "topk.jsonl",
                     [{"question_id": qid, "method": r.name, "topk": hits}
                      for qid, hits in sorted(ranked.items())])
@@ -959,4 +1015,145 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
                  metrics={s: {n: v["summary"]["metrics"] for n, v in res.items()}
                           for s, res in by_split.items()})
     print(md)
+    return 0
+
+
+def run_paraphrase(data_root: DataRoot, datasets: list[str], suffix: str, out_rel: str, owner: str, *,
+                   model_id: str, splits: list[str], max_attempts: int = 4, batch_size: int = 64,
+                   offline: bool = False) -> int:
+    """Track T1: rewrite the ``splits`` question text of each source dataset with an LLM and write
+    ``<dataset><suffix>`` (charts, programs and gold sets unchanged; see ``chord/data/paraphrase.py``).
+    Replies are cached in ``<out_rel>/replies.jsonl`` by (prompt, question text, attempt), shared across
+    datasets, so a re-run resumes and identical questions are generated once."""
+    from collections import Counter
+    from dataclasses import replace
+
+    from chord.data.paraphrase import PROMPT_HASH, Paraphraser, check, clean_reply, entity_labels, \
+        write_derived_dataset
+    from chord.io import read_jsonl
+
+    out = data_root.path(out_rel)
+    targets = [f"{d}{suffix}" for d in datasets]
+    for t in targets:
+        if data_root.path(t).exists():
+            raise RunExistsError(f"{t} exists")
+    loaded = {d: load_dataset(data_root, d) for d in datasets}
+    need: dict[str, list[str]] = {}  # question text -> entity labels the paraphrase must keep
+    for ds in loaded.values():
+        for q in ds.questions:
+            if q.split in splits:
+                need.setdefault(q.question, entity_labels(ds.store, q))
+    para = Paraphraser(model_id, offline=offline)
+    params = {"datasets": datasets, "suffix": suffix, "splits": splits, "max_attempts": max_attempts,
+              "paraphraser": para.info()}
+    resume = (out / "run.json").exists()
+    create_run(data_root, out_rel, owner, params, None, exist_ok=resume)
+    cache_path = out / "replies.jsonl"
+    key = lambda text, a: stable_hash([PROMPT_HASH, text, a], 16)  # noqa: E731
+    cache = {r["key"]: r for r in read_jsonl(cache_path)} if cache_path.exists() else {}
+    accepted: dict[str, tuple[str, int]] = {}
+    for attempt in range(max_attempts):
+        for text in need:
+            r = cache.get(key(text, attempt))
+            if text not in accepted and r is not None and not r["reasons"]:
+                accepted[text] = (r["paraphrase"], attempt)
+        todo = [t for t in sorted(need) if t not in accepted and key(t, attempt) not in cache]
+        print(f"attempt {attempt}: {len(accepted)}/{len(need)} accepted, {len(todo)} to generate", flush=True)
+        for b in range(0, len(todo), 8 * batch_size):
+            texts = todo[b:b + 8 * batch_size]
+            replies = para.generate(texts, attempt, batch_size)
+            cand = {t: clean_reply(r) for t, r in zip(texts, replies)}
+            reasons = {t: check(t, cand[t], need[t]) for t in texts}
+            ok = [t for t in texts if not reasons[t]]
+            for t, same in zip(ok, para.judge([(t, cand[t]) for t in ok], batch_size)):
+                if not same:
+                    reasons[t].append("judge_not_equivalent")
+            for text, reply in zip(texts, replies):
+                cache[key(text, attempt)] = {"key": key(text, attempt), "question": text, "attempt": attempt,
+                                             "reply": reply, "paraphrase": cand[text], "reasons": reasons[text]}
+                if not reasons[text]:
+                    accepted[text] = (cand[text], attempt)
+            write_jsonl(cache_path, sorted(cache.values(), key=lambda r: r["key"]))
+            print(f"  {min(b + 8 * batch_size, len(todo))}/{len(todo)}", flush=True)
+    last_reasons = Counter(x for t in need if t not in accepted
+                           for x in cache[key(t, max_attempts - 1)]["reasons"])
+    summary = {}
+    for (src, ds), dst in zip(loaded.items(), targets):
+        n = Counter()
+        qs = []
+        for q in ds.questions:
+            if q.split in splits:
+                n[f"{q.split}_total"] += 1
+                if q.question in accepted:
+                    n[f"{q.split}_paraphrased"] += 1
+                    q = replace(q, question=accepted[q.question][0])
+            qs.append(q)
+        derivation = {"track": "T1_paraphrase", "source": src, "splits": splits, "paraphraser": para.info(),
+                      "run": out_rel, "counts": dict(n),
+                      "accepted_by_attempt": dict(Counter(accepted[t][1] for t in need if t in accepted))}
+        m = write_derived_dataset(data_root, src, dst, qs, derivation)
+        summary[dst] = {**dict(n), "dataset_hash": m["dataset_hash"]}
+        print(f"wrote {dst}: {dict(n)}", flush=True)
+    finalize_run(data_root, out_rel, "completed",
+                 metrics={"n_questions": len(need), "n_accepted": len(accepted),
+                          "unresolved_reasons": dict(last_reasons), "datasets": summary})
+    return 0
+
+
+def run_encode_queries(data_root: DataRoot, dataset_rel: str, index_rel: str, out_rel: str, owner: str, *,
+                       offline: bool = False) -> int:
+    """Question vectors for ``dataset_rel`` with the encoder of ``index_rel`` (no chart images). Models
+    trained on that index score a derived dataset's new question text via ``--query-run``."""
+    from chord.retrieval.embed import CachedEmbeddingRetriever, write_query_run
+    from chord.retrieval.siglip2 import SigLIP2Encoder
+
+    ds = load_dataset(data_root, dataset_rel)
+    index = CachedEmbeddingRetriever(data_root, index_rel).fit_or_load(ds.store.public_corpus())
+    enc_info = index.manifest["encoder_info"]
+    create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "index": index_rel, "encoder": enc_info},
+               ds.dataset_hash)
+    encoder = SigLIP2Encoder(enc_info["model_id"], enc_info["revision"], "auto", enc_info["dtype"], offline)
+    record = write_query_run(data_root, ds.public_questions(), out_rel, encoder, index_rel)
+    finalize_run(data_root, out_rel, "completed", metrics={"n_queries": record["n_queries"]})
+    print(json.dumps(record, indent=2))
+    return 0
+
+
+def run_join_parse(data_root: DataRoot, dataset_rel: str, ocr_rel: str, out_rel: str, owner: str, *,
+                   model_id: str, splits: list[str], batch_tokens: int = 32768, offline: bool = False,
+                   measures_from: str | None = None) -> int:
+    """LLM question parses for the derender-then-join baseline (``chord/selection/question_parse.py``):
+    measure (from the corpus's OCR'd title names), years and change / no change, per question text.
+    ``measures_from``: a ``derender --kind vlm_schema`` run; the measure names are then the VLM's per-chart
+    measure names, so the parse links questions to the same vocabulary the VLM-schema join reads."""
+    from chord.retrieval.ocr_optional import load_ocr
+    from chord.selection.llm_rerank import LLMListwiseSelector
+    from chord.selection.question_parse import PROMPT_HASH, build_prompt, measure_names, parse_reply
+
+    ds = load_dataset(data_root, dataset_rel)
+    if measures_from:
+        from chord.retrieval.derender import parse_schema
+
+        replies = load_ocr(data_root, measures_from, ds.store.public_corpus())
+        measures = measure_names({c: parse_schema(t)["measure"] for c, t in replies.items()})
+    else:
+        measures = measure_names(load_ocr(data_root, ocr_rel, ds.store.public_corpus()))
+    qs = sorted({q.question: q for q in ds.questions if q.split in splits}.values(), key=lambda q: q.question_id)
+    llm = LLMListwiseSelector(model_id, offline=offline, version="v1")
+    llm.max_new_tokens = 48
+    params = {"dataset": dataset_rel, "ocr": ocr_rel, "splits": splits, "model_id": model_id,
+              "revision": llm.revision, "prompt_hash": PROMPT_HASH, "max_new_tokens": 48, "decoding": "greedy",
+              "measures_from": measures_from}
+    create_run(data_root, out_rel, owner, params, ds.dataset_hash)
+    write_json(data_root.path(f"{out_rel}/parse_manifest.json"),
+               {**params, "measures": [(n, sorted(t)) for n, t in measures]})
+    print(f"{len(measures)} measures: {[n for n, _ in measures]}; {len(qs)} questions", flush=True)
+    replies = llm.generate([build_prompt(q.to_public(), measures) for q in qs], batch_tokens=batch_tokens)
+    rows = [{"question_id": q.question_id, "question": q.question, "reply": r, "parsed": parse_reply(r, len(measures))}
+            for q, r in zip(qs, replies)]
+    write_jsonl(data_root.path(f"{out_rel}/parses.jsonl"), rows)
+    n_ok = sum(r["parsed"]["measure"] is not None and bool(r["parsed"]["years"]) for r in rows)
+    finalize_run(data_root, out_rel, "completed", metrics={"n_questions": len(rows), "n_complete_parses": n_ok,
+                                                           "n_measures": len(measures)})
+    print(f"{n_ok}/{len(rows)} complete parses", flush=True)
     return 0

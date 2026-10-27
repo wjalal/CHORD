@@ -40,6 +40,8 @@ class TrainConfig:
     exclude_invalid_twins: bool = False   # narrow ablation (see labels.build_pair_data)
     exclude_twin_negatives: bool = False  # ablation D proper
     use_ocr_text: bool = False            # add embeddings of OCR text read from each chart's pixels
+    exclude_lineage_prefix: str | None = None  # drop these lineages from the train split (zero-shot runs)
+    keep_lineages: int = 0  # ... except this many of them (fixed hash order): few-shot curves
 
 
 def tensors(d: PairData, device) -> list[torch.Tensor]:

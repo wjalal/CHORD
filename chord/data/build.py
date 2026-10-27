@@ -116,6 +116,7 @@ class BuildConfig:
     qc_max_questions: int = 40
     holdout_family: str | None = None  # e.g. "wdi_unemployment": whole family -> test split
     style_holdout_split: str | None = None  # render this split ONLY with holdout_themes
+    holdout_train_ratio: float = 0.0  # with holdout_family: this share of its lineages -> train (T4a)
 
     def __post_init__(self):
         overlap = set(self.themes) & set(self.holdout_themes)
@@ -181,8 +182,10 @@ def build_fixture_dataset(data_root: DataRoot, dataset_rel: str, cfg: BuildConfi
 
 
 def build_dataset(data_root: DataRoot, dataset_rel: str, cfg: BuildConfig, overwrite: bool = False,
-                  families: list | None = None, source: dict | None = None) -> dict:
-    """Families default to the offline fixture. ``source`` describes real-data provenance."""
+                  families: list | None = None, source: dict | None = None, renderer=None) -> dict:
+    """Families default to the offline fixture. ``source`` describes real-data provenance.
+    ``renderer(plan) -> (png, spec, displayed rows) | None`` supplies external chart images (e.g. OWID grapher
+    exports, track T4a); plans it returns ``None`` for are rendered here as usual."""
     ds = data_root.path(dataset_rel)
     manifest_path = ds / "dataset_manifest.json"
     _prepare_target(ds, overwrite)
@@ -197,7 +200,8 @@ def build_dataset(data_root: DataRoot, dataset_rel: str, cfg: BuildConfig, overw
     if source["source"] != "fixture":
         write_json(ds / "sources.json", source)
     lineages = [f.family_id for f in families]
-    group_split = (assign_family_holdout(lineages, cfg.holdout_family, cfg.seed)
+    group_split = (assign_family_holdout(lineages, cfg.holdout_family, cfg.seed,
+                                         holdout_train_ratio=cfg.holdout_train_ratio)
                    if cfg.holdout_family else
                    assign_splits(lineages, cfg.seed, tuple(cfg.split_ratios)))
     for f in families:
@@ -212,8 +216,14 @@ def build_dataset(data_root: DataRoot, dataset_rel: str, cfg: BuildConfig, overw
         for p in family_plans(f, split, cfg.seed, cfg.max_twins_per_chart):
             render_seed = derive_seed(cfg.seed, "render", p.key)
             themes = cfg.holdout_themes if split == cfg.style_holdout_split else cfg.themes
-            png, spec, rejected = render_with_rejection(p.rows, render_seed, p.chart_type, p.y_scale,
-                                                        themes, cfg.max_render_attempts)
+            external = renderer(p) if renderer else None
+            if external is not None:
+                png, spec, shown = external
+                rejected = []
+            else:
+                png, spec, rejected = render_with_rejection(p.rows, render_seed, p.chart_type, p.y_scale,
+                                                            themes, cfg.max_render_attempts)
+                shown = p.rows
             chart_id = "c_" + stable_hash({"content": p.key, "spec": spec.to_dict()}, length=16)
             if chart_id in tables:
                 raise IntegrityError(f"chart id collision {chart_id}")
@@ -221,18 +231,18 @@ def build_dataset(data_root: DataRoot, dataset_rel: str, cfg: BuildConfig, overw
             table_rel = rel("tables", f"{chart_id}.parquet")
             spec_rel = rel("render_specs", f"{chart_id}.json")
             atomic_write_bytes(data_root.path(image_rel), png)
-            write_parquet(data_root.path(table_rel), p.rows)
+            write_parquet(data_root.path(table_rel), shown)
             write_json(data_root.path(spec_rel), spec.to_dict())
             parent = key_to_id[p.parent_key] if p.parent_key else None
-            first = p.rows.iloc[0].to_dict()
+            first = shown.iloc[0].to_dict()
             prov = ChartProvenance(
                 chart_id=chart_id, image_path=image_rel, image_sha256=sha256_bytes(png),
                 visible_title=spec.title, caption=spec.caption, split=split,
                 lineage_group=f.family_id, source_id=str(first["source_family"]),
                 source_table_id=f.family_id,
                 measure_id=first["measure_id"], concept_id=first["concept_id"],
-                entity_keys=sorted(p.rows["entity_id"].unique().tolist()),
-                time_start=int(p.rows["year"].min()), time_end=int(p.rows["year"].max()),
+                entity_keys=sorted(shown["entity_id"].unique().tolist()),
+                time_start=int(shown["year"].min()), time_end=int(shown["year"].max()),
                 time_granularity=first["time_granularity"], unit=first["unit"],
                 unit_dimension=first["unit_dimension"], normalization=first["normalization"],
                 transform="log_display" if p.y_scale == "log" else "none",
@@ -243,7 +253,7 @@ def build_dataset(data_root: DataRoot, dataset_rel: str, cfg: BuildConfig, overw
             )
             prov.validate()
             provs.append(prov)
-            tables[chart_id] = p.rows
+            tables[chart_id] = shown
             key_to_id[p.key] = chart_id
             if p.mutation is None:
                 originals[f.family_id][p.role] = chart_id
@@ -329,14 +339,15 @@ def build_dataset(data_root: DataRoot, dataset_rel: str, cfg: BuildConfig, overw
 
 
 def build_or_reuse(data_root: DataRoot, dataset_rel: str, cfg: BuildConfig,
-                   overwrite: bool = False, make_families=None, source: dict | None = None) -> dict:
+                   overwrite: bool = False, make_families=None, source: dict | None = None,
+                   renderer=None) -> dict:
     """Reuse a completed, hash-verified dataset built with the same config and source; otherwise
     build it. ``make_families`` is only called when a build is needed."""
     source = source or FIXTURE_SOURCE
     manifest_path = data_root.path(dataset_rel) / "dataset_manifest.json"
     if overwrite or not manifest_path.exists():
         families = make_families() if make_families else None
-        return build_dataset(data_root, dataset_rel, cfg, overwrite, families, source)
+        return build_dataset(data_root, dataset_rel, cfg, overwrite, families, source, renderer)
     manifest = verify_dataset(data_root, dataset_rel)
     have = manifest.get("source", FIXTURE_SOURCE)
     if (have["source"], have.get("snapshot")) != (source["source"], source.get("snapshot")):

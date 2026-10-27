@@ -1,7 +1,7 @@
-# Plan for the next node (written 2026-10-25 at the end of sg016, job 66590354, account mdalwai)
+# Plan for the next node (updated 2026-10-26 on sg031, job 66627312, account wjalal; previously sg016 / mdalwai)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
-and "Round 6". This file covers only what to do next, in order. The status of every item is in the tables below.
+to "Round 7". This file covers only what to do next, in order. The status of every item is in the tables below.
 
 ## 0. Node startup (≈10 min, before any GPU work)
 
@@ -13,13 +13,14 @@ and "Round 6". This file covers only what to do next, in order. The status of ev
      - sislam76: `/home/sislam76/.conda/envs/wasif`.
      - sachinde: `/home/sachinde/.conda/envs/chord`.
      - mdalwai: `/home/mdalwai/.conda/envs/chord` (also needs torchvision; see Gotchas).
+     - wjalal: `/home/wjalal/.conda/envs/wasif` (torchvision included; also has rapidocr-onnxruntime).
 2. **tmux.** Every background job runs in tmux session `claude`, one window per queue. Queue scripts and logs go in
    `/scratch/wjalal/chord/runs/logs/q_<X>_<name>.{sh,log}`; source `q_common_clean.sh` for `cli`, `step`, `tr`, `ev`,
    `tq`, `seeds`. Create windows with `tmux new-window -d -t claude: -n <name> …` (a bare `-t claude` targets the
    active window's index and fails). Run `squeue -j $SLURM_JOB_ID -o %L` first, and don't start a job that can't
    finish before the allocation ends.
 3. **Sanity checks.**
-   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 154 passed, 2 skipped (sg016, 2026-10-25).
+   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 172 passed, 2 skipped (sg031, 2026-10-26).
    - Run `nvidia-smi`, and check the job's memory limit: `sacct -j $SLURM_JOB_ID --format=ReqMem`. sg008 had
      80 GB, far below the node's 503 GB (see Gotchas).
 4. **Bookkeeping.** `ledger/allocations.jsonl` is absent from this repo copy, so no window's hours have been
@@ -37,7 +38,9 @@ and "Round 6". This file covers only what to do next, in order. The status of ev
 | §5 Consistency and figures | Done | `reports/figures/` |
 | New §1.1 `reproduce_preliminary.sh` | Done (sg016): `scripts/report_tables.py` + `make_figures.py` | Round 6 |
 | New §2.1 Derender-then-join | Done (sg016): **solves the synthetic benchmark** (Stage A 0.998–1.000, v1 bridge 0.922 / 3-chart 0.811 vs learned 0.828 / 0.711) | Report "Strong baselines" |
-| New §2.2 LLM listwise reranker | Done (sg016): 7B v1 0.23–0.40; 7B v2 0.66–0.73; **32B v2 0.89–0.93 on Stage A (beats the learned pair)** but 3-chart 0.21 on the v1 bridge | Report "Strong baselines" |
+| New §2.2 LLM listwise reranker | Done (sg016): 7B v1 0.23–0.40; 7B v2 0.66–0.73; **32B v2 0.89–0.93 on Stage A (beats the learned pair)** but 3-chart 0.21 / 0.16 on the v1 / OWID bridges | Report "Strong baselines" |
+| T1 paraphrased questions | Done (sg031): the rule join collapses, but the **7B-parsed join reaches the pool ceiling** (WDI A 0.709 / 0.714, OWID A 0.996, v1 bridge 0.718 / 0.733, OWID bridge 0.886 / 0.925); given clean pools the learned pair models are paraphrase-invariant (WDI A 0.895 vs 0.903) but the set models lose 0.08–0.09 (question-text coverage features); all stay below the parsed join | Report "Track T1" |
+| T4a OWID grapher (real renderer) | Done (sg031). Stage A: **zero-shot learned image-only pair 0.925 vs frozen parsed join 0.373** (pre-registered rule: learned wins); small train split 0.968; post-hoc "Change in" rule → join 0.968. Stage B: **zero-shot set model collapses (0.243 ± 0.226; image-only set 0.352 ± 0.066)**, frozen parsed join 0.327, small train split 0.915 (image-only 0.811), post-hoc join 0.986. 32B reranker 0.700 (A) / 0.600, 3-chart 0.124 (B) | Report "Track T4a" |
 
 ## Where things stand (test split, 3 seeds)
 
@@ -48,7 +51,7 @@ and "Round 6". This file covers only what to do next, in order. The status of ev
 | Answer accuracy, Qwen-32B table reader | learned 0.539 / 0.555, oracle 0.607, gold 0.665: no better than 7B (negative result) | learned 0.56, oracle 0.599, gold 0.689: about 0.04 *worse* than 7B (negative result) |
 | OWID bridge, k = 40 (World Bank-only training) | 0.857 ± 0.013 / 0.715 (oracle 0.931 / 0.856); answers 0.584 vs oracle 0.603 vs gold 0.667 | |
 | Derender-then-join (7B tables), same pools | 0.922 / 0.811 at k = 50; Stage A WDI v1 1.000, OWID 0.999 | 0.946 / 0.859 at k = 80 |
-| LLM listwise, Qwen2.5-VL-32B with reasoning | 0.709 / 2-chart 0.882 / 3-chart 0.208 at k = 50; Stage A 0.927 / 0.914 / 0.886 | not run (time) |
+| LLM listwise, Qwen2.5-VL-32B with reasoning | 0.709 / 2-chart 0.882 / 3-chart 0.208 at k = 50; Stage A 0.927 / 0.914 / 0.886; OWID bridge 0.649 / 0.818 / 0.160 | not run (time) |
 
 What limits the system now:
 
@@ -120,23 +123,182 @@ every track. If the learned model doesn't beat the join on T1 to T3, the method 
 that before building T4. Fallback: write it as a benchmark paper, with derender-then-join as the strong structured
 baseline that solves the clean track. `main.tex` (§Evaluation Plan, last paragraph) allows either framing.
 
+### Outcome of T1 and the positioning discussion (sg031, 2026-10-26)
+
+- **T1 ran** (report, "Track T1"). The rule join collapses on paraphrases (WDI Stage A 1.000 → 0.359, OWID 0.999 →
+  0.393). But a 7B question parser (`join-parse`, `--join-parse`) restores it to the pool ceiling: 0.709 against
+  a ceiling of 0.714 on WDI, 0.996 against 0.996 on OWID, ahead of the learned models by 0.18–0.41. T1 therefore
+  breaks hand-written *question* rules only.
+- **User decision:** the reference baseline is the join with the 7B question parser. The paper should compete on
+  cost, option (b).
+- **Cost measurements** (run records, A100):
+
+  | Step | Cost |
+  |---|---|
+  | OCR, 3B VLM | 0.53 s/chart, needed by every method for the BM25 pools |
+  | SigLIP so400m embedding | 0.044 s/chart |
+  | Derender, 7B tables / DePlot | 0.78 / 0.60 s/chart |
+  | Query: join | 1–79 ms, plus a 21 ms batched parse |
+  | Query: learned pair / set model | 2.5 ms / 363 ms |
+
+  - The learned path saves only the derender step: 0.58 against 1.31 GPU-s per chart (2.3×).
+  - An OCR-free path is not viable. Frozen SigLIP text→image retrieval is at chance, and trained dense retrieval
+    was negative in Round 5.
+  - CPU OCR (`rapidocr-onnxruntime` 1.4.4, now installed in `envs/wasif`) is worse than the 3B VLM OCR:
+    - country names found 62/72 vs 68/72 on WDI and 73/84 vs 84/84 on OWID;
+    - role words 21/26 vs 26/26 and 16/29 vs 20/29;
+    - spaces are often dropped ("Maleunemploymentrate");
+    - it is slower: 3.3 s/chart per process.
+  - So on this benchmark the measured cost case is weak.
+- **Fallback hybrid** (post hoc, from existing rows): use the join, and fall back to the learned set model when the
+  join finds no joinable set. It reaches the oracle on the v1 bridge (0.942) and v2 bridge (0.961), and 0.914–0.931
+  on the OWID bridge (oracle 0.931). The learned model's wins are exactly the join's misses: 4–5 questions on WDI,
+  15–28 on OWID, mostly 3-chart. On the synthetic tracks the headroom is 0.02–0.04, so the benchmark is saturated.
+- **Consequence:** whether there is any method claim is decided by real charts (T4 below). T2 and T3 are deferred.
+  Any rule they break is one a VLM schema reader could likely patch, as the parser did for T1.
+
+### T4 pilot scope (decisive experiment for the method claim)
+
+Pre-registered decision rule:
+
+- Freeze the parsed join (rules + `join-parse` prompt), the learned models and the hybrid gate before building T4.
+- The method claim survives only if the learned model or the hybrid beats the parsed join by more than the group
+  bootstrap CI on T4a or T4b. Otherwise, write the benchmark-and-analysis paper.
+- Report the 32B reranker and top-2 alongside, as everywhere else.
+
+**T4a — real renderer, automatic ground truth (OWID grapher; about one node including code).**
+
+- **Images.** OWID's own exported charts (CC BY 4.0), with the chart's CSV as ground truth and `metadata.json` for
+  title, subtitle, unit and citation. Verified on sg031: `<slug>.png` / `.svg` honour these URL parameters:
+  - `country=A~B~C` and `time=Y0..Y1` (entity and time slices);
+  - `yScale=log`;
+  - `stackMode=relative` (title becomes "Change in …": the relative-change / index twin);
+  - `tab=discrete-bar` (single-year bars with value labels).
+
+  The images have real conventions: subtitle, source and note lines, labels at line ends instead of a legend box,
+  and a logo. Probe images are in the sg031 scratchpad; refetch as needed.
+- **Twin families from URL parameters.**
+  - time_slice: `time=`.
+  - entity_drop: `country=`.
+  - log_display: `yScale=log`.
+  - Relative / index: `stackMode=relative`.
+  - chart_type_variant: `tab=discrete-bar`.
+  - measure_swap: the total or other-sex slug.
+  - entity_split, for 3-chart bridges: the same slug with two country subsets.
+  - unit_convert is not available.
+- **Step 1 is the slug list.** We need single-role line charts with female, male and total versions for at least 4
+  measure families. Slug naming is irregular:
+  - `female-labor-force-participation-rates`, `labor-force-participation-rate`, `unemployment-rate` and
+    `life-expectancy` exist;
+  - `male-labor-force-participation-rates`, `unemployment-rate-men` and `life-expectancy-of-women` return 404;
+  - `mean-years-of-schooling-female` returns 301.
+
+  Search OWID's chart catalogue, follow redirects, and record each slug's title and columns. Drop families without a
+  single-role male chart.
+- **Gap filling.** OWID fills gaps in charts ("closest value within 10 years"; see the schooling note), so plotted
+  values can differ from the CSV rows. Keep only series with no gaps in the window, or check the metadata
+  tolerance, so the oracle stays exact.
+- **Size.** About 6 families × 10 lineage groups × 8 renders = 500–1,000 images, and about 300 test questions from
+  the templates, plus the T1 paraphrases. Fetch at 1 request/s, cached, with SHA-256 snapshots, as `owid.py` does:
+  about 30 min.
+- **Code.**
+  - A new adapter `chord/data/owid_grapher.py` (fetch, snapshot, URL spec instead of `RenderSpec`).
+  - A builder path that takes external images instead of rendering them.
+  - Then the existing chain: `ocr` → derender → `encode` → `join-parse` → `evaluate` / `evaluate-sets`.
+
+  GPU: about 1 h per 1,000 charts. Main condition: models trained on the synthetic splits, not retrained.
+  Optional second condition: fine-tune on a T4a train split.
+- **Human check.** One reviewer, a stratified sample of 150 questions. Is the gold set answerable from the images,
+  and are the twins really invalid? About 3–4 person-hours.
+- **Expected risk.** OWID titles are clean, so the parsed join may saturate again. The learned models face a
+  renderer shift; the OWID publisher holdout already cost them 0.3 on Stage A. T4a alone may not separate the
+  methods, which is why T4b exists.
+
+**T4b — charts in the wild, human-annotated (team, 2–3 weeks, in parallel).**
+
+- **Size.** 100–150 questions over heterogeneous real figures: statistics agencies, Eurostat, OECD, World Bank and
+  Pew reports, and openly licensed papers. Dense layouts, small text and multi-panel figures are where OCR and
+  derendering are actually noisy.
+- **Per question.** 2–3 gold charts and 2–4 hard negatives (same topic; other year, group or definition), collected
+  by one member, who transcribes by hand only the cells the answer needs. A second member verifies. Scoring: the
+  selected set must equal a human-verified sufficient set. Hand labels replace the program oracle.
+- **Effort.** About 10–15 min per question including verification: 20–35 person-hours across four members.
+- **Licensing.** Keep only redistributable figures, or release URLs and SHA-256 hashes instead of images.
+- **Open questions for the team:**
+  - who annotates;
+  - images or URLs in the release;
+  - whether T4a may have a train split.
+
+**Timeline.** T4a is one node (code, build, evaluation) and fits the course deadline. T4b annotation runs in
+parallel and is evaluated on a later node; the paper needs both.
+
+### T4a outcome (sg031) and what comes next
+
+The user chose a small T4a train split: 10 of 48 grapher lineages. A zero-shot control was added on the same test
+set. Results are in the report, "Track T4a".
+
+- **Stage A.** The pre-registered claim holds: the zero-shot image-only learned pair model scores 0.925 against
+  0.373 for the frozen parsed join.
+- **Stage B.** It does not hold zero-shot:
+  - the set model with OCR features scores 0.243 ± 0.226, and the image-only set model 0.352 ± 0.066;
+  - the frozen parsed join scores 0.327.
+- **Small split.** Ten in-domain lineages recover the learned models to 0.968 (A) and 0.915 (B).
+- **Post-hoc rule.** One rule ("Change in" / "+N%" marks a relative series) recovers the join to 0.968 / 0.986.
+- **Defensible claim:** the cost of adapting to a new publisher. The learned model needs a few labelled lineages,
+  with no diagnosis. Extraction needs a person to find and encode each convention, and is then more accurate.
+
+Next, in order:
+
+1. **Finish the 32B runs.**
+   - `llm32b_v2_t4a_owidg_k20` and `llm32b_v2_t4a_owidgb_k40` ran in lane T4Z at about 28 s/question.
+   - The deferred T1 32B runs:
+     - `llm32b_v2_t1para_wdi_v1_k20` finished: 0.646, against 0.927 clean;
+     - `llm32b_v2_t1para_bridge_k50` finished: 0.549 / 3-chart 0.151, against 0.709 clean.
+     - The 32B runs not made: T1 on the OWID configs, and v2 bridge clean. Both are low priority.
+   - Replies are cached, so re-running the lane's `llm` commands resumes them.
+2. ~~**Few-shot curve on T4a**~~ Done (sg031, `--keep-lineages N`).
+   - Stage A pair model, N = 0 / 2 / 5 / 10: 0.925 / 0.944 / 0.946 / 0.968.
+   - Stage B set model: 0.243 / 0.471 / 0.839 / 0.915.
+   - About 55 labelled questions take Stage B from collapse to 0.84.
+3. ~~**VLM schema reader as an extraction baseline**~~ Done (sg031, `derender --kind vlm_schema`,
+   `--join-vlm-schema`). T4a A 0.784, B 0.798; clean WDI v1 A 0.913 (it misses our renderer's index axes).
+   Zero-shot it beats the learned set model on B (0.80 vs 0.24–0.35) and trails the learned pair on A (0.78 vs
+   0.93). Original note: A 7B VLM reads each chart image: role, relative/indexed or
+   absolute, years shown. This is the "automatic adaptation" a reviewer will ask for instead of a hand-written
+   rule. If it fixes T4a without examples, the adaptation-cost claim weakens.
+4. **T4b** (team annotation, scoped above). It decides whether conventions in the wild are many (favouring
+   learned adaptation) or few (favouring rules).
+
 1. ~~**Derender-then-join**~~ Done (sg016): `chord/selection/derender_join.py`; runs `eval_djoin_*`,
    `evalsets_djoin_*`.
 2. ~~**LLM listwise reranker over OCR text**~~ Done (sg016): `llm-select`; runs `llm7b_*`, `llm7b_v2_*`,
    `llm32b_v2_*`.
-   - Unfinished: `llm32b_v2_pubbridge_k40` was running when the allocation ended, and `llm32b_v2_bridge2_k80` was
-     never started.
+   - `llm32b_v2_pubbridge_k40` finished (0.649 / 3-chart 0.160). `llm32b_v2_bridge2_k80` was never started (low
+     priority: v1 and OWID already show the 3-chart failure).
    - Replies are cached per question, so re-running the same command resumes. On sg016 the 7B prompts ran at
      about 2.5 s/question and 32B at about 10 s/question (k = 20); longer at k = 40/80.
    - Long lists also exhaust the 1024-token budget (28–29% fallbacks for 7B at k ≥ 40). A two-stage reranker
      (shortlist, then choose) is the obvious fix if this baseline matters for the paper.
 3. **ColQwen2 / ColPali late interaction** (GPU) as the independent visual retriever.
-4. **Real-chart pilot.** A few hundred human-verified questions over real OWID / Pew / agency figures (RQ2).
+4. **Real-chart pilot.** Scoped above as T4a (OWID grapher) and T4b (in the wild). This is the next GPU work.
 5. **Benchmark diversity.** A second rendering library and LLM-paraphrased questions; the current questions come
    from templates and the rule parser reads them.
 
 ## Gotchas found so far
 
+- **OWID grapher CSVs carry region aggregates under non-ISO codes** (WB_LAC, UN_AFR, UNSDG_SSA, OWID_*). The
+  first T4a build let 11 of 48 lineages include regions as "countries". It was renamed
+  `chartlake_lite_owidgrapher_INVALID_regions` and rebuilt; `owid_grapher.py` now accepts ISO-3 codes only. The
+  earlier OWID / WDI datasets contain only ISO-3 entities (checked on sg031).
+- **Paraphrase setup is I/O-bound.** `paraphrase` reads every gold chart's private table on scratch, to know which
+  country names a paraphrase must keep: about 10 min for 4 datasets before the GPU starts. One normalized parquet
+  per lineage would be faster.
+- **Join `requirements()` caches by question id.** Never score the clean and paraphrased versions of a question with
+  the same `DerenderJoinScorer` instance. The evaluation runs never do; an analysis script did once.
+- **GPU lane collisions.** 32B (about 68 GB) cannot run beside a 7B VLM step (about 17 GB) or `evaluate-sets` with
+  set models (about 14.5 GB). Queue the 32B runs behind those lanes (wait on their `done` lines).
+- **New account, existing env.** wjalal's env is `envs/wasif`; `q_common_clean.sh` now falls back to it when
+  `envs/chord` is absent.
 - **Fresh account, fresh clone.** Uncommitted work in another member's home directory is unreadable (homes are
   `drwx------`). sg016 started from a clean clone without Round 5 until the user pushed it (`fc2f677`). Commit or
   copy the working tree to shared scratch before a node ends.

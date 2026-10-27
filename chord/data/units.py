@@ -140,5 +140,22 @@ for _m in [
             "Private health expenditure per capita", "private"),
     Measure("private_health_exp_total", "private_health_expenditure", "currency",
             "Total private health expenditure", "private total"),
+    # Track T4a (OWID grapher charts; chord/data/owid_grapher.py)
+    Measure("female_informal_employment", "female_informal_employment", "ratio",
+            "Share of female workers in informal employment", "female"),
+    Measure("male_informal_employment", "male_informal_employment", "ratio",
+            "Share of male workers in informal employment", "male"),
+    Measure("female_smoking", "female_smoking", "ratio",
+            "Share of women who smoke or use tobacco", "female"),
+    Measure("male_smoking", "male_smoking", "ratio",
+            "Share of men who smoke or use tobacco", "male"),
+    Measure("female_survival_65", "female_survival_65", "ratio",
+            "Share of women surviving to age 65", "female"),
+    Measure("male_survival_65", "male_survival_65", "ratio",
+            "Share of men surviving to age 65", "male"),
+    Measure("female_retirement_age", "female_retirement_age", "duration",
+            "Average effective age of retirement, women", "female"),
+    Measure("male_retirement_age", "male_retirement_age", "duration",
+            "Average effective age of retirement, men", "male"),
 ]:
     register_measure(_m)

@@ -91,6 +91,65 @@ class VLMTableTranscriber(VLMTranscriber):
         return super().transcribe(images)
 
 
+# v1 (superseded on sg031): Qwen2.5-VL-7B answered "relative" for 304 / 304 absolute OWID charts; the
+# "change since a starting year" wording reads as any time series. Kept for the record (run *_v1prompt).
+SCHEMA_PROMPT_V1 = (
+    "Look at this chart and answer with exactly four lines and nothing else:\n"
+    "group: female, male, total or none (the population group the values are for)\n"
+    "values: absolute or relative (relative if the chart shows an index or the change since a starting year "
+    "instead of the actual values)\n"
+    "measure: a short name for what is measured, without the group and without words about change or index\n"
+    "years: the first and last year shown"
+)
+# v2: anchored on the y-axis tick labels. Chosen on train-split charts only (77 OWID, 80 WDI): absolute vs relative
+# 77 / 77 and 71 / 80 (9 WDI index charts read as levels), group 157 / 157. No test chart was read.
+SCHEMA_PROMPT = (
+    "Answer four questions about this chart, one answer per line, in this form:\n"
+    "group: female, male, total or none (the population group the values are for)\n"
+    "y-axis: levels or changes (read the y-axis tick labels: 'levels' if they are ordinary values of the measure "
+    "such as 45%, 60% or 72 years; 'changes' if they are changes or an index relative to the first year, such as "
+    "+5%, -10%, or an index where the first year equals 100)\n"
+    "measure: a short name for what is measured, without the group\n"
+    "years: the first and last year shown"
+)
+
+
+class VLMSchemaTranscriber(VLMTranscriber):
+    """Chart schema read from pixels by a VLM (group, absolute / relative, measure, years): the automatic
+    alternative to the derender-then-join's hand-written OCR rules (track T4a). Parsed by ``parse_schema``."""
+    name = "qwen2.5vl_schema"
+    prompt = SCHEMA_PROMPT
+
+    def __init__(self, model_id: str = "Qwen/Qwen2.5-VL-7B-Instruct", revision: str = "main",
+                 offline: bool = False, max_new_tokens: int = 64):
+        super().__init__(model_id, revision=revision, offline=offline, max_new_tokens=max_new_tokens)
+
+
+def parse_schema(text: str) -> dict:
+    """-> {"role": "female" | "male" | None, "relative": bool | None, "measure": str, "years": [int]}.
+    Accepts "group: ..." lines, or the four answers as bare lines in prompt order (as Qwen2.5-VL-7B replies)."""
+    out = {"role": None, "relative": None, "measure": "", "years": []}
+    lines = [ln.strip() for ln in text.lower().splitlines() if ln.strip()]
+    keys = ("group", "values", "measure", "years")
+    lines = [ln.replace("y-axis:", "values:", 1) for ln in lines]  # prompt v2 names the second answer "y-axis"
+    if not any(ln.partition(":")[0].strip(" -*") in keys for ln in lines):
+        lines = [f"{k}: {v}" for k, v in zip(keys, lines)]
+    for line in lines:
+        key, _, val = line.partition(":")
+        key, val = key.strip(" -*"), val.strip()
+        if key == "group":
+            out["role"] = ("female" if re.match(r"(female|wom[ae]n|girls?)\b", val) else
+                           "male" if re.match(r"(male|m[ae]n|boys?)\b", val) else None)
+        elif key == "values":
+            out["relative"] = (True if val.startswith(("relative", "change")) else
+                               False if val.startswith(("absolute", "level")) else None)
+        elif key == "measure":
+            out["measure"] = val.strip(" .")
+        elif key == "years":
+            out["years"] = sorted({int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", val)})
+    return out
+
+
 def _year(cell: str) -> int | None:
     m = _YEAR.match(cell.strip())
     if not m:

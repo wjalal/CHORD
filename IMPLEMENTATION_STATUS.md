@@ -370,8 +370,9 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
     3-chart ≤ 0.038. Fallback replies: 10 / 31 / 43 and 45 / 96 / 209; long lists exhaust the budget.
   - v2, 32B: Stage A 0.927 / 0.914 / 0.886, above the learned pair model on all three (no training needed).
     Stage B v1 bridge 0.709 / 2-chart 0.882 / 3-chart 0.208, against the learned set model's 0.828 / 0.711.
-    The OWID bridge 32B run was still going when the allocation ended (`runs/llm32b_v2_pubbridge_k40`, replies
-    cached and resumable). v2 bridge 32B was not run.
+    OWID bridge (`runs/llm32b_v2_pubbridge_k40`, finished just before sg016 ended): 0.649 / 2-chart 0.818 /
+    3-chart 0.160, 80 / 756 fallback replies, against the learned set model's 0.857 / 0.715. v2 bridge 32B was
+    not run.
 - **Reproduction.** `scripts/report_tables.py` rebuilds the Stage A / Stage B tables from pinned run dirs.
   `scripts/reproduce_preliminary.sh` runs it together with `make_figures.py` (the Phase 4 gate, `PROMPT.md` §13).
 - **Known issue, not fixed.** `table_reader.chart_role` reads role words from the whole OCR text, so a "total" chart
@@ -383,3 +384,64 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
 - **Positioning (user decision, end of sg016): method paper.** The next step is test tracks that break the
   join's assumptions (paraphrased questions, degraded titles, unseen twin families, then real charts). The plan
   is in `NEXT_NODE_PLAN.md` §2.
+
+## Round 7 (2026-10-26, sg031 as wjalal): track T1, the parsed join, positioning, T4a
+
+- **Code.**
+  - `chord/data/paraphrase.py` and the `paraphrase` command build derived `*_para` datasets: the same charts,
+    programs and ids, with Phi-4 rewriting the dev/test question text. Each rewrite passes mechanical checks and a
+    Phi-4 equivalence judge.
+  - `encode-queries` plus `--query-run` give the learned models vectors for new question text.
+  - `--pool-dataset` is a retrieval-controlled diagnostic: candidate pools come from the paired dataset's text.
+  - `chord/selection/question_parse.py` plus `join-parse` / `--join-parse`: Qwen2.5-VL-7B parses the measure,
+    years and change / no change for the join (`_llmparse`).
+  - `chord/data/owid_grapher.py` plus `fetch-owid-grapher` (track T4a) take OWID's own chart exports as images:
+    `build_dataset(renderer=...)`, and `holdout_train_ratio` for a small in-domain train split.
+  - `scripts/paraphrase_sheet.py`.
+  - VLM-schema join (the "automatic adaptation" extraction baseline):
+    - `derender --kind vlm_schema` has a 7B VLM read each chart's group, absolute / relative, measure and years
+      (`VLMSchemaTranscriber`, `parse_schema`);
+    - `join-parse --measures-from` links questions to the VLM's measure names;
+    - `--join-vlm-schema` / `--join-vlm-parse` on `evaluate` / `evaluate-sets` (suffix `_vlmschema`).
+  - Training options `--exclude-lineage-prefix` (zero-shot controls) and `--keep-lineages N` (few-shot curves). Post-hoc join rule `--join-posthoc-rel`
+    ("Change in" / "+N%" marks a relative series), reported as post hoc.
+  - Tests: 172 passed, 2 skipped (`tests/test_owid_grapher.py`, `tests/test_paraphrase.py`, and new cases in
+    `tests/test_derender_join.py`).
+- **T1 results** (report, "Track T1").
+  - The rule join collapses on paraphrases: WDI Stage A 1.000 → 0.359, OWID 0.999 → 0.393, v1 bridge 0.922 →
+    0.354.
+  - The 7B-parsed join returns to the pool ceiling: 0.709 / 0.714, 0.996 / 0.996, and 0.718 / 0.733.
+  - The learned models degrade less (OWID image-only pair 0.610 → 0.585; OWID bridge set 0.857 → 0.790) but stay
+    below the parsed join.
+  - BM25 loses the valid set for 22–29% of WDI questions under paraphrase.
+- **Positioning (user decisions).**
+  - Reference baseline: the join with the 7B parser. Compete on cost.
+  - Measured, the cost case is weak: the learned path saves only derendering, 0.58 vs 1.31 GPU-s per chart. An
+    OCR-free path is not viable, and CPU OCR (RapidOCR) is worse and slower than the 3B VLM OCR.
+  - The post-hoc fallback hybrid (join, then learned when the join finds no joinable set) reaches the oracle on the
+    v1 and v2 bridges, and 0.914–0.931 on the OWID bridge (oracle 0.931). The synthetic tracks are saturated.
+  - The method claim is therefore decided on real charts: T4a (OWID grapher) and T4b (in the wild). Scope and
+    decision rule: `NEXT_NODE_PLAN.md` §2.
+- **T4a results** (report, "Track T4a"). OWID's own chart exports; 38 test lineages; train 10 lineages, by
+  user choice; a zero-shot control on the same test set.
+  - **Stage A** (n = 440): zero-shot image-only pair 0.925 ± 0.040 against the frozen parsed join 0.373. Under
+    the pre-registered rule, learned wins.
+    - Small split: 0.968.
+    - Post-hoc rule: join 0.968.
+    - 32B reranker: 0.700 (103 fallbacks).
+  - **Stage B:** zero-shot set models collapse (OCR features 0.243 ± 0.226; image-only 0.352 ± 0.066), and the
+    frozen parsed join scores 0.327.
+    - Small split: 0.915 (image-only 0.811).
+    - Post-hoc join: 0.986.
+  - The frozen join fails through one OWID convention: relative-change charts say "Change in" / "+N%", not
+    "index".
+  - **VLM-schema join** (no OWID rule): A 0.784, B 0.798; clean WDI v1 A 0.913. Prompt v2 was chosen on
+    train-split charts after v1 called every OWID chart "relative".
+  - **32B reranker:** A 0.700, B 0.600 (3-chart 0.124). On T1 it scores 0.646 on WDI Stage A (0.927 clean) and
+    0.549 on the v1 bridge (0.709 clean).
+  - **Few-shot curve** (`--keep-lineages N`, a fixed lineage subset), N = 0 / 2 / 5 / 10 in-domain lineages:
+    - Stage A pair: 0.925 / 0.944 / 0.946 / 0.968;
+    - Stage B set: 0.243 / 0.471 / 0.839 / 0.915.
+  - The first build let region aggregates in as countries; it was renamed `_INVALID_regions` and rebuilt.
+- **Environment.** `rapidocr-onnxruntime` 1.4.4 was installed into `envs/wasif`, pulling in onnxruntime 1.23.2
+  and protobuf 7.36.2. Only the CPU-OCR comparison uses it.

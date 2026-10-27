@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from chord.hashing import stable_hash
 from chord.io import read_jsonl
 from chord.programs.taxonomy import parse_operation
 from chord.retrieval.embed import CachedEmbeddingRetriever, text_key
@@ -46,10 +47,21 @@ def load_index(data_root, ds, index_rel: str) -> CachedEmbeddingRetriever:
     return CachedEmbeddingRetriever(data_root, index_rel).fit_or_load(ds.store.public_corpus())
 
 
+def dropped_train_lineages(ds, prefix: str | None, keep: int = 0) -> set[str]:
+    """Train lineages starting with ``prefix``, minus the first ``keep`` of them in a fixed hash order (the same
+    for every model seed, so a few-shot curve varies only the number of in-domain lineages)."""
+    if not prefix:
+        return set()
+    groups = sorted({q.lineage_group for q in ds.questions if q.split == "train" and q.lineage_group.startswith(prefix)},
+                    key=lambda g: stable_hash(["keep_lineages", g]))
+    return set(groups[keep:])
+
+
 def build_pair_data(data_root, ds, index: CachedEmbeddingRetriever, split: str,
                     exclude_invalid_twins: bool = False,
                     exclude_twin_negatives: bool = False,
-                    text_vecs: np.ndarray | None = None) -> PairData:
+                    text_vecs: np.ndarray | None = None,
+                    drop_lineages: set[str] | None = None) -> PairData:
     """Ablations (training split only):
 
     * ``exclude_invalid_twins``: drop invalid pairs of kind ``twin`` (twin + other gold chart).
@@ -60,7 +72,7 @@ def build_pair_data(data_root, ds, index: CachedEmbeddingRetriever, split: str,
     emb = dict(zip(index.ids, index.emb))
     questions = {q.question_id: q for q in ds.questions}
     rows = [r for r in read_jsonl(data_root.path(f"{ds.dataset_rel}/labels/pair_labels.jsonl"))
-            if r["split"] == split]
+            if r["split"] == split and r["source_group"] not in (drop_lineages or set())]
     counts = Counter(f"{r['pair_kind']}|{r['label']}" for r in rows)
 
     def has_twin(r):

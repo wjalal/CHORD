@@ -36,10 +36,14 @@ class LearnedPairScorer:
         self.name = name or f"learned_{Path(model_rel).name}"
 
     @classmethod
-    def from_run(cls, data_root, model_rel: str, corpus, device: str = "auto") -> "LearnedPairScorer":
-        """Load the model and the embedding index it was trained on (recorded in model.pt)."""
+    def from_run(cls, data_root, model_rel: str, corpus, device: str = "auto",
+                 query_runs: list[str] | None = None) -> "LearnedPairScorer":
+        """Load the model and the embedding index it was trained on (recorded in model.pt).
+        ``query_runs`` add question vectors for texts the index never saw (``encode-queries``)."""
         ck = torch.load(data_root.path(f"{model_rel}/model.pt"), map_location="cpu", weights_only=False)
         index = CachedEmbeddingRetriever(data_root, ck["index_rel"]).fit_or_load(corpus)
+        for rel in query_runs or []:
+            index.add_queries(data_root, rel)
         return cls(data_root, model_rel, index, device)
 
     @torch.no_grad()

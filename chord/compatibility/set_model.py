@@ -82,6 +82,8 @@ class SetTrainConfig:
     coverage: bool = False   # EntityCoverage features from an OCR run
     pool_sets: int = 0       # extra oracle-labelled sets per question sampled from its BM25+OCR pool
     pool_k: int = 40
+    exclude_lineage_prefix: str | None = None  # drop these lineages from the train split (zero-shot runs)
+    keep_lineages: int = 0  # ... except this many of them (fixed hash order): few-shot curves
 
 
 # Role words cover both publishers' vocabularies: World Bank titles say "female"/"male", OWID titles

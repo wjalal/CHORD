@@ -24,6 +24,11 @@ program reads. Joinable minimal
 sets score 1.0, joinable sets with a redundant member 0.75, everything else 0.0; relevance breaks
 ties in the selector. The rules mirror the twin families a schema matcher must handle, so this is
 a hand-engineered (and generous) baseline, not a learned one.
+
+With ``parses`` (``chord/selection/question_parse.py``, an LLM reading the question and the corpus's
+measure names), the question side comes from the parse where it gave an answer: the linked measure's
+concept words count as question words, and its years and change / no-change decide the cells read and
+whether indexed series are allowed. This is the variant to compare on paraphrased questions (track T1).
 """
 
 from __future__ import annotations
@@ -45,6 +50,9 @@ _NON_CONCEPT = {
 }
 _NOT_ENTITY = {"female", "females", "male", "males", "women", "total", "year", "index"}
 _INDEX = re.compile(r"\bindex\b|=\s*100\b")
+# Post-hoc (track T4a): OWID's relative-change charts say "Change in ..." and tick "+20%" instead of "index".
+# Added after seeing the T4a failures, so variants using it are reported as post hoc (`_posthocrel`).
+_RELATIVE = re.compile(r"\bchange in\b|(?<![\w.])\+\d+(?:\.\d+)?\s?%")
 
 
 def _concept_tokens(line: str) -> set[str]:
@@ -72,12 +80,20 @@ class ChartSchema:
     series: dict          # lowercased label -> {year: value}
 
 
-def chart_schema(ocr: str, derendered: str) -> ChartSchema:
+def chart_schema(ocr: str, derendered: str, relative_markers: bool = False, vlm: dict | None = None) -> ChartSchema:
+    """``vlm``: a parsed ``derender --kind vlm_schema`` reply; its group, absolute / relative and measure replace
+    the OCR rules (the table still comes from ``derendered``)."""
     table = parse_deplot(derendered)
     title = _title_line(ocr)
     role = chart_role(title + " " + table["title"])
     series = {lab.lower().strip(): ys for lab, ys in table["series"].items() if lab.strip()}
-    return ChartSchema(role, _concept_tokens(title), bool(_INDEX.search(ocr.lower())), series)
+    indexed = bool(_INDEX.search(ocr.lower())) or (relative_markers and bool(_RELATIVE.search(ocr.lower())))
+    concept = _concept_tokens(title) - ({"change"} if relative_markers else set())
+    if vlm is not None:
+        role = vlm["role"]
+        indexed = indexed if vlm["relative"] is None else vlm["relative"]
+        concept = _concept_tokens(vlm["measure"]) if vlm["measure"] else concept
+    return ChartSchema(role, concept, indexed, series)
 
 
 def _entity_pattern(label: str) -> re.Pattern:
@@ -90,9 +106,14 @@ class DerenderJoinScorer:
 
     uses_private_provenance = False
 
-    def __init__(self, ocr: dict[str, str], derendered: dict[str, str], name: str = "derender_join"):
+    def __init__(self, ocr: dict[str, str], derendered: dict[str, str], name: str = "derender_join",
+                 parses: dict[str, dict] | None = None, measures: list[frozenset] | None = None,
+                 relative_markers: bool = False, vlm_schema: dict[str, dict] | None = None):
         self.name = name
-        self.schema = {c: chart_schema(ocr[c], derendered[c]) for c in derendered}
+        self.parses, self.measures = parses or {}, measures or []  # parses keyed by question text
+        self.schema = {c: chart_schema(ocr[c], derendered[c], relative_markers,
+                                       (vlm_schema or {}).get(c) if vlm_schema is not None else None)
+                       for c in derendered}
         # Entity vocabulary: every series label read anywhere in the corpus, as written (countries
         # are capitalised in questions, so matching is case-sensitive and word-bounded). Labels
         # that are role or axis words are dropped; "man"/"men" are not role words here, since
@@ -120,8 +141,20 @@ class DerenderJoinScorer:
                 mentioned.append(lab.lower())
                 taken.append((m.start(), m.end()))
         qtoks = set(_TOKEN.findall(text.lower()))
+        allow_indexed = parse_operation(text) in SCALE_INVARIANT
+        p = self.parses.get(text)
+        if p is not None:
+            if p.get("measure"):  # nested variants of one title ("... participation" / "... rate") count too
+                linked = self.measures[p["measure"] - 1]
+                for toks in self.measures:
+                    if toks <= linked or linked <= toks:
+                        qtoks |= set(toks)
+            if p.get("change") is not None:
+                allow_indexed = p["change"]
+            if p.get("years"):
+                years = [p["years"][0], p["years"][-1]] if allow_indexed else [p["years"][-1]]
         req = {"roles": (prog["a"], prog["b"]), "years": years, "entities": mentioned,
-               "qtokens": qtoks, "allow_indexed": parse_operation(text) in SCALE_INVARIANT}
+               "qtokens": qtoks, "allow_indexed": allow_indexed}
         self._cache[question.question_id] = req
         return req
 
@@ -185,10 +218,36 @@ class DerenderJoinScorer:
         return self.score_sets(question, operation, pairs)
 
     @classmethod
-    def from_runs(cls, data_root, ocr_rel: str, derender_rel: str, corpus) -> DerenderJoinScorer:
+    def from_runs(cls, data_root, ocr_rel: str, derender_rel: str, corpus,
+                  parse_rel: str | None = None, relative_markers: bool = False,
+                  schema_rel: str | None = None) -> DerenderJoinScorer:
+        """``parse_rel``: a ``join-parse`` run on the same OCR (LLM question parses; name gets ``_llmparse``).
+        ``relative_markers``: the post-hoc T4a rule (name gets ``_posthocrel``).
+        ``schema_rel``: a ``derender --kind vlm_schema`` run (chart side read by a VLM; name gets ``_vlmschema``);
+        its parse run must take its measure names from the same schema run (``join-parse --measures-from``)."""
         from pathlib import Path
 
+        from chord.io import read_json, read_jsonl
         from chord.retrieval.ocr_optional import load_ocr
 
+        name = f"derender_join_{Path(derender_rel).name}"
+        parses = measures = None
+        if parse_rel:
+            m = read_json(data_root.path(f"{parse_rel}/parse_manifest.json"))
+            if m["ocr"] != ocr_rel:
+                raise ValueError(f"{parse_rel} parsed against {m['ocr']}, not {ocr_rel}")
+            measures = [frozenset(t) for _, t in m["measures"]]
+            parses = {r["question"]: r["parsed"] for r in read_jsonl(data_root.path(f"{parse_rel}/parses.jsonl"))}
+            name += "_llmparse"
+        if relative_markers:
+            name += "_posthocrel"
+        vlm = None
+        if schema_rel:
+            from chord.retrieval.derender import parse_schema
+
+            if parse_rel and m.get("measures_from") != schema_rel:
+                raise ValueError(f"{parse_rel} linked questions to {m.get('measures_from')!r}, not {schema_rel}")
+            vlm = {c: parse_schema(t) for c, t in load_ocr(data_root, schema_rel, corpus).items()}
+            name += "_vlmschema"
         return cls(load_ocr(data_root, ocr_rel, corpus), load_ocr(data_root, derender_rel, corpus),
-                   name=f"derender_join_{Path(derender_rel).name}")
+                   name=name, parses=parses, measures=measures, relative_markers=relative_markers, vlm_schema=vlm)

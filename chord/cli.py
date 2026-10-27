@@ -86,7 +86,7 @@ def cmd_render(args) -> int:
     max_twins = cfg.get("max_twins_per_chart")
     years = tuple(cfg.get("years", (2016, 2020)))
     seed = int(cfg.get("seed", args.seed))
-    make_families, source = None, None
+    make_families, source, renderer = None, None, None
     if source_name == "fixture":
         from chord.data.fixture import FICTIONAL_ENTITIES, TEMPLATE_ORDER, TEMPLATES
 
@@ -119,6 +119,15 @@ def cmd_render(args) -> int:
             t, s = load_owid_snapshot(dr.data / "raw" / "owid", snaps["owid"])
             families += owid_families(t, n_ent, n_fam, years, seed, cfg.get("owid_charts"))
             parts.append(s)
+        if "owid_grapher" in snaps:  # track T4a: OWID's own chart images (see chord/data/owid_grapher.py)
+            from chord.data.owid_grapher import GrapherRenderer, grapher_families, load_grapher_snapshot
+
+            raw = dr.data / "raw" / "owid_grapher"
+            t, s = load_grapher_snapshot(raw, snaps["owid_grapher"])
+            families += grapher_families(t, n_ent, int(cfg.get("grapher_max_families", n_fam)), years, seed,
+                                         cfg.get("grapher_families"))
+            parts.append(s)
+            renderer = GrapherRenderer(raw, snaps["owid_grapher"])
         source = {"source": "multi", "snapshot": "+".join(f"{k}:{v}" for k, v in sorted(snaps.items())),
                   "components": parts}
         n_fam = len(families)
@@ -133,7 +142,8 @@ def cmd_render(args) -> int:
                      themes=list(cfg.get("themes", BuildConfig().themes)),
                      holdout_themes=list(cfg.get("holdout_themes", BuildConfig().holdout_themes)),
                      holdout_family=cfg.get("holdout_family"),
-                     style_holdout_split=cfg.get("style_holdout_split"))
+                     style_holdout_split=cfg.get("style_holdout_split"),
+                     holdout_train_ratio=float(cfg.get("holdout_train_ratio", 0.0)))
     if cfg.get("bridge") and make_families is not None:
         from dataclasses import replace
 
@@ -143,7 +153,7 @@ def cmd_render(args) -> int:
         make_families = lambda: bridged  # noqa: E731
     name = args.dataset_name or cfg["dataset_name"]
     summary = build_or_reuse(dr, f"data/datasets/{name}", bc, overwrite=args.overwrite,
-                             make_families=make_families, source=source)
+                             make_families=make_families, source=source, renderer=renderer)
     if summary.get("reused"):
         print(f"{summary['dataset_rel']} already built with this config and builder; hashes verified")
     print(json.dumps({k: summary[k] for k in ("dataset_rel", "dataset_hash", "n_charts",
@@ -182,6 +192,12 @@ def cmd_encode(args) -> int:
                       planned_hours=args.planned_hours, dry_run=args.dry_run)
 
 
+def _join_vlm(args) -> tuple[str, str] | None:
+    if bool(args.join_vlm_schema) != bool(args.join_vlm_parse):
+        raise SystemExit("--join-vlm-schema and --join-vlm-parse go together")
+    return (args.join_vlm_schema, args.join_vlm_parse) if args.join_vlm_schema else None
+
+
 def cmd_evaluate(args) -> int:
     dr = _open(args)
     from chord.jobs import run_evaluate
@@ -189,7 +205,10 @@ def cmd_evaluate(args) -> int:
     return run_evaluate(dr, args.dataset, args.output_dir, args.retriever, index_rel=args.index,
                         splits=args.splits, k=args.k, seed=args.seed, owner=args.owner,
                         overwrite=args.overwrite, pair_models=args.pair_model, ocr_rel=args.ocr,
-                        twin_density=args.twin_density, derender_join=args.derender_join)
+                        twin_density=args.twin_density, derender_join=args.derender_join,
+                        query_runs=args.query_run, pool_dataset=args.pool_dataset,
+                        join_parse=args.join_parse, join_posthoc_rel=args.join_posthoc_rel,
+                        join_vlm=_join_vlm(args))
 
 
 def cmd_encode_ocr_text(args) -> int:
@@ -260,7 +279,8 @@ def cmd_train_set(args) -> int:
     cfg = SetTrainConfig(seed=args.seed, use_ocr_text=args.use_ocr_text, max_epochs=args.max_epochs,
                          lr=args.lr, patience=args.patience, grad_clip=args.grad_clip,
                          coverage=args.coverage_ocr is not None, pool_sets=args.pool_sets,
-                         pool_k=args.pool_k)
+                         pool_k=args.pool_k, exclude_lineage_prefix=args.exclude_lineage_prefix,
+                         keep_lineages=args.keep_lineages)
     return run_train_set(dr, args.dataset, args.index, args.output_dir, args.owner, cfg,
                          device=args.device, coverage_ocr_rel=args.coverage_ocr)
 
@@ -272,7 +292,32 @@ def cmd_llm_select(args) -> int:
     return run_llm_select(dr, args.dataset, args.ocr, args.output_dir, args.owner, k=args.k,
                           max_size=args.max_size, model_id=args.model_id, splits=args.splits,
                           seed=args.seed, batch_tokens=args.batch_tokens, offline=args.offline,
-                          prompt_version=args.prompt_version)
+                          prompt_version=args.prompt_version, pool_dataset=args.pool_dataset)
+
+
+def cmd_paraphrase(args) -> int:
+    dr = _open(args)  # before importing transformers, so HF_HOME points into the data root
+    from chord.jobs import run_paraphrase
+
+    return run_paraphrase(dr, args.dataset, args.suffix, args.output_dir, args.owner, model_id=args.model_id,
+                          splits=args.splits, max_attempts=args.max_attempts, batch_size=args.batch_size,
+                          offline=args.offline)
+
+
+def cmd_encode_queries(args) -> int:
+    dr = _open(args)  # before importing transformers, so HF_HOME points into the data root
+    from chord.jobs import run_encode_queries
+
+    return run_encode_queries(dr, args.dataset, args.index, args.output_dir, args.owner, offline=args.offline)
+
+
+def cmd_join_parse(args) -> int:
+    dr = _open(args)  # before importing transformers, so HF_HOME points into the data root
+    from chord.jobs import run_join_parse
+
+    return run_join_parse(dr, args.dataset, args.ocr, args.output_dir, args.owner, model_id=args.model_id,
+                          splits=args.splits, batch_tokens=args.batch_tokens, offline=args.offline,
+                          measures_from=args.measures_from)
 
 
 def cmd_evaluate_sets(args) -> int:
@@ -286,7 +331,9 @@ def cmd_evaluate_sets(args) -> int:
                              expand=expand, expand_index_rel=args.expand_index,
                              retriever=args.retriever, dense_rel=args.dense_index,
                              dense_extra=args.dense_extra, workers=args.workers,
-                             derender_join=args.derender_join)
+                             derender_join=args.derender_join, query_runs=args.query_run,
+                             pool_dataset=args.pool_dataset, join_parse=args.join_parse,
+                             join_posthoc_rel=args.join_posthoc_rel, join_vlm=_join_vlm(args))
 
 
 def cmd_train_retriever(args) -> int:
@@ -319,6 +366,7 @@ def cmd_train_pair(args) -> int:
                       max_epochs=args.max_epochs, patience=args.patience, seed=args.seed,
                       exclude_invalid_twins=args.exclude_invalid_twins,
                       exclude_twin_negatives=args.exclude_twin_negatives,
+                      exclude_lineage_prefix=args.exclude_lineage_prefix, keep_lineages=args.keep_lineages,
                       use_ocr_text=args.use_ocr_text)
     return run_train_pair(dr, args.dataset, args.index, args.output_dir, args.owner, cfg,
                           ledger_path=args.ledger, planned_hours=args.planned_hours,
@@ -338,6 +386,20 @@ def cmd_diagnose_encoder(args) -> int:
     report = run_diagnostics(dr, ds, args.index, enc)
     write_json(dr.path(args.output_dir) / "diagnostics.json", report)
     print(json.dumps(report, indent=2, default=str))
+    return 0
+
+
+def cmd_fetch_owid_grapher(args) -> int:
+    dr = _open(args)
+    from chord.data.owid_grapher import fetch_grapher_snapshot, load_grapher_snapshot
+
+    raw = dr.data / "raw" / "owid_grapher"
+    record = fetch_grapher_snapshot(raw, args.snapshot, offline=args.offline)
+    table, source = load_grapher_snapshot(raw, args.snapshot)
+    countries = table[table["entity_type"] == "country"]
+    print(json.dumps({"files": len(record["files"]), "rows": len(table),
+                      "countries_by_measure": countries.groupby("measure_id")["entity_id"].nunique().to_dict(),
+                      "license": source["license"]["name"]}, indent=2, default=str))
     return 0
 
 
@@ -462,6 +524,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="train-pair run dir; repeatable. Selector beta is tuned on dev only")
     s.add_argument("--derender-join", action="append", default=None,
                    help="derender run dir: add the derender-then-join baseline on its tables (repeatable)")
+    s.add_argument("--query-run", action="append", default=None,
+                   help="encode-queries run dir: question vectors for text the models' index never saw (repeatable)")
+    s.add_argument("--pool-dataset", default=None,
+                   help="diagnostic: build candidate pools from this dataset's text for the same question ids "
+                   "(e.g. the clean source of a paraphrased track); selectors still read --dataset's text")
+    s.add_argument("--join-parse", default=None,
+                   help="join-parse run dir: also run each --derender-join with LLM question parses (_llmparse)")
+    s.add_argument("--join-posthoc-rel", action="store_true",
+                   help="also run each join with the post-hoc T4a rule: 'Change in' / '+N%%' marks a relative "
+                   "(indexed) series (_posthocrel)")
+    s.add_argument("--join-vlm-schema", default=None,
+                   help="derender --kind vlm_schema run: also run each join with the chart schema read by a VLM")
+    s.add_argument("--join-vlm-parse", default=None,
+                   help="join-parse run made with --measures-from <the same vlm_schema run> (_vlmschema)")
     s.set_defaults(fn=cmd_evaluate)
 
     s = sub.add_parser("ocr", help="transcribe visible chart text from pixels with a frozen VLM")
@@ -498,8 +574,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--shard-size", type=int, default=64)
     s.add_argument("--max-shards", type=int, default=None)
     s.add_argument("--offline", action="store_true")
-    s.add_argument("--kind", choices=["deplot", "vlm_table"], default="deplot",
-                   help="vlm_table: a Qwen2.5-VL prompted for the same linearized table")
+    s.add_argument("--kind", choices=["deplot", "vlm_table", "vlm_schema"], default="deplot",
+                   help="vlm_table: a Qwen2.5-VL prompted for the same linearized table; vlm_schema: the chart's "
+                   "group, absolute / relative, measure and years (join baseline, --join-vlm-schema)")
     s.add_argument("--model-id", default=None, help="default: google/deplot or Qwen2.5-VL-7B (vlm_table)")
     s.add_argument("--table-prompt", choices=["base", "precise"], default="base",
                    help="vlm_table only: 'precise' adds gridline / log-axis / grouped-bar reading instructions")
@@ -544,6 +621,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--pool-sets", type=int, default=0,
                    help="extra oracle-labelled sets per question from its BM25+OCR top-k pool")
     s.add_argument("--pool-k", type=int, default=40, help="pool depth for --pool-sets")
+    s.add_argument("--exclude-lineage-prefix", default=None,
+                   help="drop train-split lineages with this prefix (e.g. owidg_: zero-shot on a held-out source)")
+    s.add_argument("--keep-lineages", type=int, default=0,
+                   help="with --exclude-lineage-prefix: keep this many of those lineages (few-shot curve)")
     s.add_argument("--device", default="auto")
     s.set_defaults(fn=cmd_train_set)
 
@@ -571,7 +652,57 @@ def build_parser() -> argparse.ArgumentParser:
                    help="CPU processes for the oracle set ceiling (selections are identical to serial)")
     s.add_argument("--derender-join", action="append", default=None,
                    help="derender run dir: add the derender-then-join baseline on its tables (repeatable)")
+    s.add_argument("--query-run", action="append", default=None,
+                   help="encode-queries run dir: question vectors for text the models' index never saw (repeatable)")
+    s.add_argument("--pool-dataset", default=None,
+                   help="diagnostic: build candidate pools from this dataset's text for the same question ids "
+                   "(e.g. the clean source of a paraphrased track); selectors still read --dataset's text")
+    s.add_argument("--join-parse", default=None,
+                   help="join-parse run dir: also run each --derender-join with LLM question parses (_llmparse)")
+    s.add_argument("--join-posthoc-rel", action="store_true",
+                   help="also run each join with the post-hoc T4a rule: 'Change in' / '+N%%' marks a relative "
+                   "(indexed) series (_posthocrel)")
+    s.add_argument("--join-vlm-schema", default=None,
+                   help="derender --kind vlm_schema run: also run each join with the chart schema read by a VLM")
+    s.add_argument("--join-vlm-parse", default=None,
+                   help="join-parse run made with --measures-from <the same vlm_schema run> (_vlmschema)")
     s.set_defaults(fn=cmd_evaluate_sets)
+
+    s = sub.add_parser("paraphrase", help="track T1: derived datasets with LLM-paraphrased question text")
+    _add_storage(s)
+    s.add_argument("--dataset", action="append", required=True, help="source dataset (repeatable)")
+    s.add_argument("--suffix", default="_para", help="derived dataset = <dataset><suffix>")
+    s.add_argument("--output-dir", required=True, help="run dir for the reply cache")
+    s.add_argument("--owner", required=True)
+    s.add_argument("--model-id", default="microsoft/phi-4")
+    s.add_argument("--splits", nargs="+", default=["dev", "test"])
+    s.add_argument("--max-attempts", type=int, default=4)
+    s.add_argument("--batch-size", type=int, default=64)
+    s.add_argument("--offline", action="store_true")
+    s.set_defaults(fn=cmd_paraphrase)
+
+    s = sub.add_parser("join-parse", help="LLM question parses (measure, years, change) for --join-parse")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--ocr", required=True, help="ocr run dir: the measure names come from its chart titles")
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--model-id", default="Qwen/Qwen2.5-VL-7B-Instruct")
+    s.add_argument("--splits", nargs="+", default=["dev", "test"])
+    s.add_argument("--batch-tokens", type=int, default=32768)
+    s.add_argument("--offline", action="store_true")
+    s.add_argument("--measures-from", default=None,
+                   help="derender --kind vlm_schema run: link questions to the VLM's measure names, not OCR titles")
+    s.set_defaults(fn=cmd_join_parse)
+
+    s = sub.add_parser("encode-queries", help="question vectors only, with an existing index's encoder")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--index", required=True, help="encode run whose encoder (and corpus) to use")
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--offline", action="store_true")
+    s.set_defaults(fn=cmd_encode_queries)
 
     s = sub.add_parser("llm-select", help="baseline: LLM listwise reranker over candidates' OCR text")
     _add_storage(s)
@@ -587,6 +718,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--batch-tokens", type=int, default=32768)
     s.add_argument("--prompt-version", choices=["v1", "v2"], default="v2",
                    help="v1: numbers only (24 tokens); v2: brief reasoning, then an Answer: line (1024 tokens)")
+    s.add_argument("--pool-dataset", default=None,
+                   help="diagnostic: build candidate pools from this dataset's text for the same question ids "
+                   "(e.g. the clean source of a paraphrased track); selectors still read --dataset's text")
     s.add_argument("--offline", action="store_true")
     s.set_defaults(fn=cmd_llm_select)
 
@@ -642,6 +776,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="narrow ablation: drop invalid pairs of kind 'twin' only")
     s.add_argument("--exclude-twin-negatives", action="store_true",
                    help="ablation D: drop every invalid pair that contains a counterfactual chart")
+    s.add_argument("--exclude-lineage-prefix", default=None,
+                   help="drop train-split lineages with this prefix (e.g. owidg_: zero-shot on a held-out source)")
+    s.add_argument("--keep-lineages", type=int, default=0,
+                   help="with --exclude-lineage-prefix: keep this many of those lineages (few-shot curve)")
     s.add_argument("--use-ocr-text", action="store_true",
                    help="add embeddings of OCR text (run encode-ocr-text on --index first)")
     s.add_argument("--device", default="auto")
@@ -664,6 +802,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--snapshot", required=True, help="snapshot name, e.g. owid_2026-10-23")
     s.add_argument("--offline", action="store_true")
     s.set_defaults(fn=cmd_fetch_owid)
+
+    s = sub.add_parser("fetch-owid-grapher", help="download (once) the OWID grapher CSVs / configs for track T4a")
+    _add_storage(s)
+    s.add_argument("--snapshot", required=True, help="snapshot name, e.g. owidg_2026-10-26")
+    s.add_argument("--offline", action="store_true")
+    s.set_defaults(fn=cmd_fetch_owid_grapher)
 
     s = sub.add_parser("verify-dataset", help="recheck every file hash of a dataset version")
     _add_storage(s)
