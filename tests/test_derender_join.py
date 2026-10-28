@@ -136,3 +136,22 @@ def test_parse_schema_reads_prompt_v2_answers():
     v = parse_schema("group: male\ny-axis: levels\nmeasure: labor force participation rate\nyears: 2016 to 2018")
     assert v == {"role": "male", "relative": False, "measure": "labor force participation rate", "years": [2016, 2018]}
     assert parse_schema("group: female\ny-axis: changes\nmeasure: x\nyears: 2016")["relative"] is True
+
+
+def test_fallback_uses_learned_selection_only_where_the_join_found_nothing_joinable():
+    from chord.evaluation.run import fallback_pairs, fallback_selections
+    from chord.schemas import SelectionRecord
+
+    def rec(qid, method, sel, compat):
+        return SelectionRecord(qid, method, ["a", "b", "c"], sel, {}, compat, None, {}, "unknown", None, False, 1.0)
+
+    join = {"q1": rec("q1", "j", ["a", "b"], 1.0), "q2": rec("q2", "j", ["a", "c"], 0.0),
+            "q3": rec("q3", "j", ["b", "c"], None)}
+    learned = {q: rec(q, "l", ["c", "b"], 0.4) for q in join}
+    out = fallback_selections(join, learned, "fallback__j__l")
+    assert out["q1"].selected_chart_ids == ["a", "b"] and not out["q1"].score_components["fallback_used"]
+    assert out["q2"].selected_chart_ids == ["c", "b"] and out["q3"].selected_chart_ids == ["c", "b"]
+    assert {s.method for s in out.values()} == {"fallback__j__l"}
+    names = ["top2", "derender_join_x", "learned_set_s42", "hybrid_learned_set_s42", "learned_pair_best_pair",
+             "fallback__derender_join_x__learned_set_s42"]
+    assert fallback_pairs(names) == [("derender_join_x", "learned_set_s42")]

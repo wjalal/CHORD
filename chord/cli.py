@@ -208,7 +208,7 @@ def cmd_evaluate(args) -> int:
                         twin_density=args.twin_density, derender_join=args.derender_join,
                         query_runs=args.query_run, pool_dataset=args.pool_dataset,
                         join_parse=args.join_parse, join_posthoc_rel=args.join_posthoc_rel,
-                        join_vlm=_join_vlm(args))
+                        join_vlm=_join_vlm(args), hybrid_fallback=args.hybrid_fallback)
 
 
 def cmd_encode_ocr_text(args) -> int:
@@ -333,7 +333,8 @@ def cmd_evaluate_sets(args) -> int:
                              dense_extra=args.dense_extra, workers=args.workers,
                              derender_join=args.derender_join, query_runs=args.query_run,
                              pool_dataset=args.pool_dataset, join_parse=args.join_parse,
-                             join_posthoc_rel=args.join_posthoc_rel, join_vlm=_join_vlm(args))
+                             join_posthoc_rel=args.join_posthoc_rel, join_vlm=_join_vlm(args),
+                             hybrid_fallback=args.hybrid_fallback)
 
 
 def cmd_train_retriever(args) -> int:
@@ -538,6 +539,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="derender --kind vlm_schema run: also run each join with the chart schema read by a VLM")
     s.add_argument("--join-vlm-parse", default=None,
                    help="join-parse run made with --measures-from <the same vlm_schema run> (_vlmschema)")
+    s.add_argument("--hybrid-fallback", action="store_true",
+                   help="also report every join x learned model as extraction with a learned fallback: the join's "
+                   "selection unless it found no joinable set (fallback__<join>__<learned>)")
     s.set_defaults(fn=cmd_evaluate)
 
     s = sub.add_parser("ocr", help="transcribe visible chart text from pixels with a frozen VLM")
@@ -666,6 +670,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="derender --kind vlm_schema run: also run each join with the chart schema read by a VLM")
     s.add_argument("--join-vlm-parse", default=None,
                    help="join-parse run made with --measures-from <the same vlm_schema run> (_vlmschema)")
+    s.add_argument("--hybrid-fallback", action="store_true",
+                   help="also report every join x learned model as extraction with a learned fallback: the join's "
+                   "selection unless it found no joinable set (fallback__<join>__<learned>)")
     s.set_defaults(fn=cmd_evaluate_sets)
 
     s = sub.add_parser("paraphrase", help="track T1: derived datasets with LLM-paraphrased question text")

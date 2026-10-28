@@ -371,8 +371,8 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
   - v2, 32B: Stage A 0.927 / 0.914 / 0.886, above the learned pair model on all three (no training needed).
     Stage B v1 bridge 0.709 / 2-chart 0.882 / 3-chart 0.208, against the learned set model's 0.828 / 0.711.
     OWID bridge (`runs/llm32b_v2_pubbridge_k40`, finished just before sg016 ended): 0.649 / 2-chart 0.818 /
-    3-chart 0.160, 80 / 756 fallback replies, against the learned set model's 0.857 / 0.715. v2 bridge 32B was
-    not run.
+    3-chart 0.160, 80 / 756 fallback replies, against the learned set model's 0.857 / 0.715. v2 bridge (`runs/llm32b_v2_bridge2_k80`,
+    sg033): 0.680 / 2-chart 0.876 / 3-chart 0.106, 43 / 334 fallback replies, against 0.835 / 0.722.
 - **Reproduction.** `scripts/report_tables.py` rebuilds the Stage A / Stage B tables from pinned run dirs.
   `scripts/reproduce_preliminary.sh` runs it together with `make_figures.py` (the Phase 4 gate, `PROMPT.md` §13).
 - **Known issue, not fixed.** `table_reader.chart_role` reads role words from the whole OCR text, so a "total" chart
@@ -438,10 +438,46 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
   - **VLM-schema join** (no OWID rule): A 0.784, B 0.798; clean WDI v1 A 0.913. Prompt v2 was chosen on
     train-split charts after v1 called every OWID chart "relative".
   - **32B reranker:** A 0.700, B 0.600 (3-chart 0.124). On T1 it scores 0.646 on WDI Stage A (0.927 clean) and
-    0.549 on the v1 bridge (0.709 clean).
+    0.549 on the v1 bridge (0.709 clean); on OWID A it scores 0.893 (0.886 clean, `llm32b_v2_t1para_pubhold_k20`,
+    36 / 756 fallback replies) and on the OWID bridge 0.653 / 3-chart 0.149 (0.649 / 0.160 clean,
+    `llm32b_v2_t1para_pubbridge_k40`, 41 / 756).
   - **Few-shot curve** (`--keep-lineages N`, a fixed lineage subset), N = 0 / 2 / 5 / 10 in-domain lineages:
     - Stage A pair: 0.925 / 0.944 / 0.946 / 0.968;
     - Stage B set: 0.243 / 0.471 / 0.839 / 0.915.
   - The first build let region aggregates in as countries; it was renamed `_INVALID_regions` and rebuilt.
 - **Environment.** `rapidocr-onnxruntime` 1.4.4 was installed into `envs/wasif`, pulling in onnxruntime 1.23.2
   and protobuf 7.36.2. Only the CPU-OCR comparison uses it.
+
+## Round 8 (2026-10-27, sg033 as sislam76): extraction with a learned fallback
+
+- **Setup.** The clone was at `3170f33`, with a stale untracked sg030 `NEXT_NODE_PLAN.md`. That file was moved
+  to the session scratchpad, and the clone was fast-forwarded to `dff15a8` (the sg031 work). Tests: 172 passed,
+  2 skipped.
+- **`scripts/hybrid_fallback.py`.**
+  - The hybrid: use the join's selection, and when the join found no joinable set (selected set's join score 0),
+    use the learned model's.
+  - The gate was fixed on the synthetic bridges on sg031. Results are computed exactly from existing
+    per-question rows.
+  - It reproduces the sg031 clean-bridge numbers (0.942 / 0.961 / 0.924).
+- **T4a results** (report, "Extraction with a learned fallback").
+  - VLM-schema join with a zero-shot learned fallback: A 0.961, B 0.841–0.864. That beats every single method,
+    with no labels and no human diagnosis.
+  - With 2 labelled lineages: 0.971 / 0.975, level with the hand-repaired join (0.968 / 0.986).
+  - The frozen parsed join almost never abstains (6–8 / 440), so the fallback cannot help it (0.373 → 0.386).
+- **`--hybrid-fallback`** (`evaluate`, `evaluate-sets`; `chord/evaluation/run.py` `fallback_selections`): the
+  hybrid as a real selector. It reproduces the row analysis exactly on T4a Stage A (0.952 / 0.970 / 0.961,
+  `eval_t4a_owidg_hybrid_k20`) and Stage B (`evalsets_t4a_owidgb_hybrid_k40`: VLM-schema join + zero-shot
+  image-only / pool-negative set 0.841 / 0.863, N = 2 0.975).
+  - T1 v1 bridge (`evalsets_hy_t1para_bridge_k50`): rule join + fallback 0.576 (join 0.354, learned 0.524);
+    parsed join + fallback 0.728 (join 0.718, pool ceiling 0.733).
+  - T1 OWID bridge (`evalsets_hy_t1para_pubbridge_k40`): rule join + fallback 0.818 (join 0.329, learned 0.790);
+    parsed join + fallback 0.913 (join 0.886, pool ceiling 0.925).
+  - Clean rule-join hybrids as real runs (`evalsets_hy_bridge_k50`, `evalsets_hy_pubbridge_k40`) match the row
+    analysis (0.942, 0.924).
+  - **Negative:** VLM-schema join + fallback on the clean v1 bridge (`evalsets_hyvlm_bridge_k50`, new
+    `vlmschema7b_bridge`, `jp7b_vlm_bridge`): 0.718 vs rule join 0.922; twin confusion 0.233; only 11 / 206
+    abstentions, so the fallback cannot help. The OWID bridge counterpart (`evalsets_hyvlm_pubbridge_k40`) was cut
+    off by the allocation end; its inputs `vlmschema7b_pubbridge` and `jp7b_vlm_pubbridge` are complete.
+  - T1 Stage A (`eval_hy_t1para_{wdi_v1,pubhold}_k20`): rule join + pair 0.558 WDI (+ OCR pair) and 0.649 OWID
+    (image-only pair), above both parts; the parsed join is at the pool ceiling (0.709, 0.996) and unchanged.
+- **GPU.** Lane L33 ran the remaining 32B reranker configs (T1 OWID A, clean v2 bridge, T1 OWID bridge); all done.

@@ -1,7 +1,7 @@
-# Plan for the next node (updated 2026-10-26 on sg031, job 66627312, account wjalal; previously sg016 / mdalwai)
+# Plan for the next node (updated 2026-10-27 on sg033, job 66719962, account sislam76; previously sg031 / wjalal)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
-to "Round 7". This file covers only what to do next, in order. The status of every item is in the tables below.
+to "Round 8". This file covers only what to do next, in order. The status of every item is in the tables below.
 
 ## 0. Node startup (≈10 min, before any GPU work)
 
@@ -20,7 +20,7 @@ to "Round 7". This file covers only what to do next, in order. The status of eve
    active window's index and fails). Run `squeue -j $SLURM_JOB_ID -o %L` first, and don't start a job that can't
    finish before the allocation ends.
 3. **Sanity checks.**
-   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 172 passed, 2 skipped (sg031, 2026-10-26).
+   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 173 passed, 2 skipped (sg033, 2026-10-27).
    - Run `nvidia-smi`, and check the job's memory limit: `sacct -j $SLURM_JOB_ID --format=ReqMem`. sg008 had
      80 GB, far below the node's 503 GB (see Gotchas).
 4. **Bookkeeping.** `ledger/allocations.jsonl` is absent from this repo copy, so no window's hours have been
@@ -40,6 +40,7 @@ to "Round 7". This file covers only what to do next, in order. The status of eve
 | New §2.1 Derender-then-join | Done (sg016): **solves the synthetic benchmark** (Stage A 0.998–1.000, v1 bridge 0.922 / 3-chart 0.811 vs learned 0.828 / 0.711) | Report "Strong baselines" |
 | New §2.2 LLM listwise reranker | Done (sg016): 7B v1 0.23–0.40; 7B v2 0.66–0.73; **32B v2 0.89–0.93 on Stage A (beats the learned pair)** but 3-chart 0.21 / 0.16 on the v1 / OWID bridges | Report "Strong baselines" |
 | T1 paraphrased questions | Done (sg031): the rule join collapses, but the **7B-parsed join reaches the pool ceiling** (WDI A 0.709 / 0.714, OWID A 0.996, v1 bridge 0.718 / 0.733, OWID bridge 0.886 / 0.925); given clean pools the learned pair models are paraphrase-invariant (WDI A 0.895 vs 0.903) but the set models lose 0.08–0.09 (question-text coverage features); all stay below the parsed join | Report "Track T1" |
+| Hybrid: join + learned fallback | Done (sg033, analysis): T4a zero labels A 0.961 / B 0.841–0.864; 2 lineages 0.971 / 0.975 | Report "Extraction with a learned fallback" |
 | T4a OWID grapher (real renderer) | Done (sg031). Stage A: **zero-shot learned image-only pair 0.925 vs frozen parsed join 0.373** (pre-registered rule: learned wins); small train split 0.968; post-hoc "Change in" rule → join 0.968. Stage B: **zero-shot set model collapses (0.243 ± 0.226; image-only set 0.352 ± 0.066)**, frozen parsed join 0.327, small train split 0.915 (image-only 0.811), post-hoc join 0.986. 32B reranker 0.700 (A) / 0.600, 3-chart 0.124 (B) | Report "Track T4a" |
 
 ## Where things stand (test split, 3 seeds)
@@ -51,7 +52,7 @@ to "Round 7". This file covers only what to do next, in order. The status of eve
 | Answer accuracy, Qwen-32B table reader | learned 0.539 / 0.555, oracle 0.607, gold 0.665: no better than 7B (negative result) | learned 0.56, oracle 0.599, gold 0.689: about 0.04 *worse* than 7B (negative result) |
 | OWID bridge, k = 40 (World Bank-only training) | 0.857 ± 0.013 / 0.715 (oracle 0.931 / 0.856); answers 0.584 vs oracle 0.603 vs gold 0.667 | |
 | Derender-then-join (7B tables), same pools | 0.922 / 0.811 at k = 50; Stage A WDI v1 1.000, OWID 0.999 | 0.946 / 0.859 at k = 80 |
-| LLM listwise, Qwen2.5-VL-32B with reasoning | 0.709 / 2-chart 0.882 / 3-chart 0.208 at k = 50; Stage A 0.927 / 0.914 / 0.886; OWID bridge 0.649 / 0.818 / 0.160 | not run (time) |
+| LLM listwise, Qwen2.5-VL-32B with reasoning | 0.709 / 2-chart 0.882 / 3-chart 0.208 at k = 50; Stage A 0.927 / 0.914 / 0.886; OWID bridge 0.649 / 0.818 / 0.160 | 0.680 / 0.876 / 0.106 at k = 80 |
 
 What limits the system now:
 
@@ -254,7 +255,10 @@ Next, in order:
    - The deferred T1 32B runs:
      - `llm32b_v2_t1para_wdi_v1_k20` finished: 0.646, against 0.927 clean;
      - `llm32b_v2_t1para_bridge_k50` finished: 0.549 / 3-chart 0.151, against 0.709 clean.
-     - The 32B runs not made: T1 on the OWID configs, and v2 bridge clean. Both are low priority.
+     - `llm32b_v2_t1para_pubhold_k20` finished (sg033): 0.893, against 0.886 clean.
+     - `llm32b_v2_bridge2_k80` (v2 bridge clean) finished (sg033): 0.680 / 3-chart 0.106.
+     - `llm32b_v2_t1para_pubbridge_k40` finished (sg033): 0.653 / 3-chart 0.149, against 0.649 / 0.160 clean.
+     - All planned 32B runs are now done.
    - Replies are cached, so re-running the lane's `llm` commands resumes them.
 2. ~~**Few-shot curve on T4a**~~ Done (sg031, `--keep-lineages N`).
    - Stage A pair model, N = 0 / 2 / 5 / 10: 0.925 / 0.944 / 0.946 / 0.968.
@@ -268,13 +272,43 @@ Next, in order:
    rule. If it fixes T4a without examples, the adaptation-cost claim weakens.
 4. **T4b** (team annotation, scoped above). It decides whether conventions in the wild are many (favouring
    learned adaptation) or few (favouring rules).
+5. **Hybrid result (sg033, `scripts/hybrid_fallback.py`).** VLM-schema join with a learned fallback (used when the
+   join finds no joinable set):
+   - zero labels: T4a A 0.961, B 0.841–0.864, ahead of every single method;
+   - with 2 labelled lineages: 0.971 / 0.975, level with the hand-repaired join.
+
+   **Proposed paper claim:** complementarity. Learned set compatibility covers what extraction abstains on.
+
+   **Pre-register it for T4b** as the method: VLM-schema join, learned fallback, gate = join score 0, fixed
+   models. Freeze the VLM prompt, the parser prompt and the gate before any T4b chart is seen.
+
+   Done (sg033): `--hybrid-fallback` on `evaluate` / `evaluate-sets` reports every join × learned model as
+   `fallback__<join>__<learned>`. On T4a Stage A (`eval_t4a_owidg_hybrid_k20`, run on CPU) it reproduces the row
+   analysis exactly: 0.952 / 0.970 / 0.961. Stage B (`evalsets_t4a_owidgb_hybrid_k40`) matches too.
+   T1 v1 bridge (`evalsets_hy_t1para_bridge_k50`): rule join 0.354 → hybrid 0.576; parsed join 0.718 → 0.728.
+   T1 OWID bridge (`evalsets_hy_t1para_pubbridge_k40`): rule join 0.329 → 0.818; parsed join 0.886 → 0.913
+   (ceiling 0.925). The hybrid beats both parts under paraphrase too.
+
+   **Caveat before pre-registering (sg033).** On the clean v1 bridge the VLM-schema join scores 0.718 (rule join
+   0.922), with twin confusion 0.233 and only 11 / 206 abstentions, so the fallback cannot help
+   (`evalsets_hyvlm_bridge_k50`). It reads our renderer's index axes as levels and doesn't abstain. The hybrid
+   works only when extraction abstains where unsure. Decide, before seeing any T4b chart, which extraction stage to
+   pre-register: the VLM-schema join (abstains on OWID, not on our renderer), or one with a stricter abstention
+   rule. Any new rule must be fixed on the synthetic and T4a *train* charts only.
+   - First, rerun the cut-off OWID bridge check (inputs exist; about 45 min CPU-bound):
+     `cli evaluate-sets --dataset data/datasets/chartlake_lite_publisher_holdout_owid_bridge --ocr runs/ocr_qwen25vl3b_pubbridge
+     --set-model runs/setcovpool_so400m_ocr_pubbridge_s42 --set-model runs/setcovpool_so400m_ocr_pubbridge_s43
+     --set-model runs/setcovpool_so400m_ocr_pubbridge_s44 --k 40 --splits test --workers 8
+     --derender-join runs/vlmtable7b_pubbridge --join-vlm-schema runs/vlmschema7b_pubbridge
+     --join-vlm-parse runs/jp7b_vlm_pubbridge --hybrid-fallback --output-dir runs/evalsets_hyvlm_pubbridge_k40`
+     (rename the cut-off dir to `_INVALID_cutoff` first, if it exists).
 
 1. ~~**Derender-then-join**~~ Done (sg016): `chord/selection/derender_join.py`; runs `eval_djoin_*`,
    `evalsets_djoin_*`.
 2. ~~**LLM listwise reranker over OCR text**~~ Done (sg016): `llm-select`; runs `llm7b_*`, `llm7b_v2_*`,
    `llm32b_v2_*`.
-   - `llm32b_v2_pubbridge_k40` finished (0.649 / 3-chart 0.160). `llm32b_v2_bridge2_k80` was never started (low
-     priority: v1 and OWID already show the 3-chart failure).
+   - `llm32b_v2_pubbridge_k40` finished (0.649 / 3-chart 0.160). `llm32b_v2_bridge2_k80` finished on sg033
+     (0.680 / 3-chart 0.106).
    - Replies are cached per question, so re-running the same command resumes. On sg016 the 7B prompts ran at
      about 2.5 s/question and 32B at about 10 s/question (k = 20); longer at k = 40/80.
    - Long lists also exhaust the 1024-token budget (28–29% fallbacks for 7B at k ≥ 40). A two-stage reranker
@@ -286,6 +320,12 @@ Next, in order:
 
 ## Gotchas found so far
 
+- **Lint baseline.** ruff 0.17.2 (`envs/wasif` on sislam76) reports about 113 findings over `chord/ tests/ scripts/`.
+  They are mostly import order, unused `noqa` and regex aliases; wjalal's env has no ruff, so sg031 code was never
+  linted. The two B023 sites in `run_evaluate_sets` (first commit) are benign: each lambda is called in the same
+  loop iteration.
+- **Stale untracked files block `git pull`.** sislam76's clone had an untracked sg030 `NEXT_NODE_PLAN.md`. Move such
+  a file aside (don't delete it) and fast-forward.
 - **OWID grapher CSVs carry region aggregates under non-ISO codes** (WB_LAC, UN_AFR, UNSDG_SSA, OWID_*). The
   first T4a build let 11 of 48 lineages include regions as "countries". It was renamed
   `chartlake_lite_owidgrapher_INVALID_regions` and rebuilt; `owid_grapher.py` now accepts ISO-3 codes only. The

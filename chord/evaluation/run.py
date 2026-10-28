@@ -33,7 +33,7 @@ def tune_beta(questions, ranked, corpus, store, scorer, k: int, betas=BETAS) -> 
 
 
 def run_methods(questions, ranked: dict, corpus, store, retriever: str, k: int, seed: int,
-                n_boot: int = 2000, learned: dict | None = None) -> dict:
+                n_boot: int = 2000, learned: dict | None = None, hybrid_fallback: bool = False) -> dict:
     """``questions`` are private records (for the evaluator); selectors only see ``to_public()``.
     ``learned`` maps a name to (PairScorer, SelectionWeights) whose weights were fixed on dev."""
     qmap = {q.question_id: q for q in questions}
@@ -53,11 +53,40 @@ def run_methods(questions, ranked: dict, corpus, store, retriever: str, k: int, 
         rows = evaluate_method(questions, ranked, sels, store, KS)
         out[name] = {"selections": sels, "rows": rows, "weights": vars(weights),
                      "summary": summarize(rows, KS, n_boot=n_boot, seed=seed)}
+    for j, m in fallback_pairs(list(out)) if hybrid_fallback else []:
+        name = f"fallback__{j.removeprefix(retriever + '_')}__{m.removeprefix(retriever + '_')}"
+        sels = fallback_selections(out[j]["selections"], out[m]["selections"], name)
+        rows = evaluate_method(questions, ranked, sels, store, KS)
+        out[name] = {"selections": sels, "rows": rows, "weights": {}, "summary": summarize(rows, KS, n_boot=n_boot,
+                                                                                          seed=seed)}
     base = out[f"{retriever}_top2"]["rows"]
     for name, res in out.items():
         if name != f"{retriever}_top2":
             res["paired_vs_top2_strict_success"] = compare_methods(
                 res["rows"], base, "strict_composable_success", n_boot=n_boot, seed=seed)
+    return out
+
+
+def fallback_pairs(names) -> list[tuple[str, str]]:
+    """(join, learned) method names to combine with ``fallback_selections``: every derender-then-join method
+    with every learned pair / set model (hybrids, pairwise-mean and earlier fallbacks excluded)."""
+    joins = [n for n in names if "derender_join" in n and not n.startswith("fallback")]
+    learned = [n for n in names if "learned_" in n and not n.startswith(("fallback", "hybrid_"))
+               and "best_pair" not in n]
+    return [(j, m) for j in joins for m in learned]
+
+
+def fallback_selections(join_sels: dict, learned_sels: dict, method: str) -> dict:
+    """Extraction with a learned fallback: the join's selection, unless the join found no joinable set (its
+    selected set has join score 0, a public signal), in which case the learned model's. The gate was fixed on
+    the synthetic bridges before track T4a (``scripts/hybrid_fallback.py`` gives the same numbers from rows)."""
+    from dataclasses import replace
+
+    out = {}
+    for qid, s in join_sels.items():
+        pick = s if s.pair_compatibility else learned_sels[qid]
+        out[qid] = replace(pick, method=method,
+                           score_components={**pick.score_components, "fallback_used": not s.pair_compatibility})
     return out
 
 

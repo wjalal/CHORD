@@ -35,7 +35,7 @@ The spec is `PROMPT.md`, with `main.tex` and `CHORD_implementation_plan.md` as c
     because `conda activate` doesn't work in Claude's shell.
 - **Python 3.10 only.** Avoid `tomllib`, `typing.Self`, `datetime.UTC`, `except*`, `StrEnum`, and 3.12 f-string
   quirks. Keep `from __future__ import annotations` in modules that use `X | Y`.
-- **Tests.** Run `CUDA_VISIBLE_DEVICES= <python> -m pytest -q`; the last full run (sg031, 2026-10-26) gave 172 passed, 2 skipped.
+- **Tests.** Run `CUDA_VISIBLE_DEVICES= <python> -m pytest -q`; the last full run (sg033, 2026-10-27) gave 173 passed, 2 skipped.
 - **Figures.** Run `<python> scripts/make_figures.py --data-root /scratch/wjalal/chord`, which writes to
   `reports/figures/`. Look at the PNGs after regenerating.
 
