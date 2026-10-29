@@ -1,4 +1,4 @@
-# Plan for the next node (updated 2026-10-27 on sg033, job 66719962, account sislam76; previously sg031 / wjalal)
+# Plan for the next node (updated 2026-10-28 on sg015, job 66828835, account sachinde; previously sg033 / sislam76)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
 to "Round 8". This file covers only what to do next, in order. The status of every item is in the tables below.
@@ -20,7 +20,7 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
    active window's index and fails). Run `squeue -j $SLURM_JOB_ID -o %L` first, and don't start a job that can't
    finish before the allocation ends.
 3. **Sanity checks.**
-   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 173 passed, 2 skipped (sg033, 2026-10-27).
+   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 174 passed, 2 skipped (sg015, 2026-10-28).
    - Run `nvidia-smi`, and check the job's memory limit: `sacct -j $SLURM_JOB_ID --format=ReqMem`. sg008 had
      80 GB, far below the node's 503 GB (see Gotchas).
 4. **Bookkeeping.** `ledger/allocations.jsonl` is absent from this repo copy, so no window's hours have been
@@ -41,6 +41,7 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
 | New §2.2 LLM listwise reranker | Done (sg016): 7B v1 0.23–0.40; 7B v2 0.66–0.73; **32B v2 0.89–0.93 on Stage A (beats the learned pair)** but 3-chart 0.21 / 0.16 on the v1 / OWID bridges | Report "Strong baselines" |
 | T1 paraphrased questions | Done (sg031): the rule join collapses, but the **7B-parsed join reaches the pool ceiling** (WDI A 0.709 / 0.714, OWID A 0.996, v1 bridge 0.718 / 0.733, OWID bridge 0.886 / 0.925); given clean pools the learned pair models are paraphrase-invariant (WDI A 0.895 vs 0.903) but the set models lose 0.08–0.09 (question-text coverage features); all stay below the parsed join | Report "Track T1" |
 | Hybrid: join + learned fallback | Done (sg033, analysis): T4a zero labels A 0.961 / B 0.841–0.864; 2 lineages 0.971 / 0.975 | Report "Extraction with a learned fallback" |
+| Cascade, 32B schema reader (sg015) | Rule → VLM-schema → learned; `--hybrid-cascade`. 7B reader: T4a A 0.961 / B 0.864; 32B reader: **0.982 / 0.986 with any learned model** (learned adds ≤ 0.03); clean bridges 0.922; T1 below the parsed join | Report "Extraction with a learned fallback" |
 | T4a OWID grapher (real renderer) | Done (sg031). Stage A: **zero-shot learned image-only pair 0.925 vs frozen parsed join 0.373** (pre-registered rule: learned wins); small train split 0.968; post-hoc "Change in" rule → join 0.968. Stage B: **zero-shot set model collapses (0.243 ± 0.226; image-only set 0.352 ± 0.066)**, frozen parsed join 0.327, small train split 0.915 (image-only 0.811), post-hoc join 0.986. 32B reranker 0.700 (A) / 0.600, 3-chart 0.124 (B) | Report "Track T4a" |
 
 ## Where things stand (test split, 3 seeds)
@@ -295,13 +296,27 @@ Next, in order:
    works only when extraction abstains where unsure. Decide, before seeing any T4b chart, which extraction stage to
    pre-register: the VLM-schema join (abstains on OWID, not on our renderer), or one with a stricter abstention
    rule. Any new rule must be fixed on the synthetic and T4a *train* charts only.
-   - First, rerun the cut-off OWID bridge check (inputs exist; about 45 min CPU-bound):
-     `cli evaluate-sets --dataset data/datasets/chartlake_lite_publisher_holdout_owid_bridge --ocr runs/ocr_qwen25vl3b_pubbridge
-     --set-model runs/setcovpool_so400m_ocr_pubbridge_s42 --set-model runs/setcovpool_so400m_ocr_pubbridge_s43
-     --set-model runs/setcovpool_so400m_ocr_pubbridge_s44 --k 40 --splits test --workers 8
-     --derender-join runs/vlmtable7b_pubbridge --join-vlm-schema runs/vlmschema7b_pubbridge
-     --join-vlm-parse runs/jp7b_vlm_pubbridge --hybrid-fallback --output-dir runs/evalsets_hyvlm_pubbridge_k40`
-     (rename the cut-off dir to `_INVALID_cutoff` first, if it exists).
+   - Done (sg015): the cut-off OWID bridge check, rerun as `evalsets_hyvlm_pubbridge_k40`: VLM join 0.812 (rule
+     0.894), hybrid 0.816. Same failure as v1.
+   - **Candidate (sg015): the cascade** rule join → VLM-schema join → learned (`scripts/hybrid_fallback.py`,
+     second table). Within 0.02 of the better two-stage hybrid on every track (clean WDI A 1.000, bridges
+     0.922 / 0.922, T4a A 0.961, T4a B 0.864 zero-shot / 0.975 at N = 2). Order chosen after seeing the sg033
+     runs, so T4b is its first real test. Runnable as `--hybrid-cascade` (matches the rows on T4a A).
+   - **sg015 results that change the picture:**
+     - With a Qwen2.5-VL-32B schema reader (same frozen prompt), extraction closes T4a with zero labels:
+       VLM join alone 0.927 / 0.957 (A / B), cascade 0.982 / 0.986 with *any* learned model. The learned
+       component adds ≤ 0.03. A reviewer's strongest zero-label baseline is now this pipeline.
+     - Neither reader handles our renderer's index axes (prompt semantics), so on the clean bridges only the rule
+       join works; the cascade keeps 0.922.
+     - Under paraphrase (T1) the 7B cascade trails the parsed join + learned by 0.04–0.07.
+     - The 32B reader is worse than 7B on our renderer and under paraphrase (index axes); its gain is OWID-specific.
+     - At the answer level the 32B cascade does *not* win on T4a (0.559 / 0.591 vs the 7B cascade's 0.588 / 0.645
+       at N = 2). Report both strict success and answers before deciding the framing.
+     - A second real publisher (FRED, T4c) was built but abandoned: robots.txt disallows the chart-image endpoint.
+       Any new real-chart source must allow automated image access (check robots.txt and terms first).
+   - **Decision needed (user / team):** what T4b must show. The method claim now needs learned compatibility to beat
+     the 32B-schema cascade on charts in the wild, where conventions may be unlike OWID's. Otherwise the paper is
+     the benchmark-and-analysis one, with the cascade as its strong baseline.
 
 1. ~~**Derender-then-join**~~ Done (sg016): `chord/selection/derender_join.py`; runs `eval_djoin_*`,
    `evalsets_djoin_*`.

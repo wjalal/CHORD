@@ -1,0 +1,20 @@
+# Track T4c: real-renderer charts from a second publisher. Test charts are FRED's own graph exports of OECD series
+# (chord/data/fred_graph.py: activity and employment rates, ages 15-64, female / male / total), with exact ground
+# truth from the same series' CSVs. Train/dev are World Bank WDI families rendered by our renderer (life expectancy,
+# unemployment: the same training regime as T4a, disjoint from the test concepts), plus a small in-domain train
+# split: 20% of the FRED lineages. Dev stays WDI-only.
+source: multi
+snapshots: {world_bank: wdi_2026-10-23, fred_graph: fredg_2026-10-28}
+dataset_name: chartlake_lite_fredgraph
+indicator_families: [life_expectancy, unemployment]
+fred_families: [activity_rate, employment_rate]
+fred_max_families: 16
+holdout_family: fredg_
+holdout_train_ratio: 0.2
+seed: 42
+n_families: 40
+n_entities: 3
+years: [2016, 2020]
+max_twins_per_chart: null
+themes: [plain, grid, dark, mono]
+holdout_themes: [soft]

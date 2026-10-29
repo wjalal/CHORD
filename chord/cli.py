@@ -110,7 +110,7 @@ def cmd_render(args) -> int:
         from chord.data.worldbank import load_snapshot, wdi_families
 
         snaps = cfg["snapshots"]
-        families, parts = [], []
+        families, parts, renderers = [], [], []
         if "world_bank" in snaps:
             t, s = load_snapshot(dr.data / "raw" / "world_bank", snaps["world_bank"])
             families += wdi_families(t, n_ent, n_fam, years, seed, cfg.get("indicator_families"))
@@ -127,7 +127,23 @@ def cmd_render(args) -> int:
             families += grapher_families(t, n_ent, int(cfg.get("grapher_max_families", n_fam)), years, seed,
                                          cfg.get("grapher_families"))
             parts.append(s)
-            renderer = GrapherRenderer(raw, snaps["owid_grapher"])
+            renderers.append(GrapherRenderer(raw, snaps["owid_grapher"]))
+        if "fred_graph" in snaps:  # track T4c: FRED's own chart images (see chord/data/fred_graph.py)
+            from chord.data.fred_graph import FredRenderer, fred_families, load_fred_snapshot
+
+            raw = dr.data / "raw" / "fred_graph"
+            t, s = load_fred_snapshot(raw, snaps["fred_graph"])
+            families += fred_families(t, n_ent, int(cfg.get("fred_max_families", n_fam)), years, seed,
+                                      cfg.get("fred_families"))
+            parts.append(s)
+            renderers.append(FredRenderer(raw, snaps["fred_graph"]))
+        if renderers:
+            def renderer(plan):  # each external renderer draws only its own lineages and returns None for the rest
+                for r in renderers:
+                    out = r(plan)
+                    if out is not None:
+                        return out
+                return None
         source = {"source": "multi", "snapshot": "+".join(f"{k}:{v}" for k, v in sorted(snaps.items())),
                   "components": parts}
         n_fam = len(families)
@@ -208,7 +224,8 @@ def cmd_evaluate(args) -> int:
                         twin_density=args.twin_density, derender_join=args.derender_join,
                         query_runs=args.query_run, pool_dataset=args.pool_dataset,
                         join_parse=args.join_parse, join_posthoc_rel=args.join_posthoc_rel,
-                        join_vlm=_join_vlm(args), hybrid_fallback=args.hybrid_fallback)
+                        join_vlm=_join_vlm(args), hybrid_fallback=args.hybrid_fallback,
+                        hybrid_cascade=args.hybrid_cascade)
 
 
 def cmd_encode_ocr_text(args) -> int:
@@ -334,7 +351,7 @@ def cmd_evaluate_sets(args) -> int:
                              derender_join=args.derender_join, query_runs=args.query_run,
                              pool_dataset=args.pool_dataset, join_parse=args.join_parse,
                              join_posthoc_rel=args.join_posthoc_rel, join_vlm=_join_vlm(args),
-                             hybrid_fallback=args.hybrid_fallback)
+                             hybrid_fallback=args.hybrid_fallback, hybrid_cascade=args.hybrid_cascade)
 
 
 def cmd_train_retriever(args) -> int:
@@ -400,6 +417,19 @@ def cmd_fetch_owid_grapher(args) -> int:
     countries = table[table["entity_type"] == "country"]
     print(json.dumps({"files": len(record["files"]), "rows": len(table),
                       "countries_by_measure": countries.groupby("measure_id")["entity_id"].nunique().to_dict(),
+                      "license": source["license"]["name"]}, indent=2, default=str))
+    return 0
+
+
+def cmd_fetch_fred_graph(args) -> int:
+    dr = _open(args)
+    from chord.data.fred_graph import fetch_fred_snapshot, load_fred_snapshot
+
+    raw = dr.data / "raw" / "fred_graph"
+    record = fetch_fred_snapshot(raw, args.snapshot, offline=args.offline)
+    table, source = load_fred_snapshot(raw, args.snapshot)
+    print(json.dumps({"files": len(record["files"]), "missing": len(record["missing"]), "rows": len(table),
+                      "countries_by_measure": table.groupby("measure_id")["entity_id"].nunique().to_dict(),
                       "license": source["license"]["name"]}, indent=2, default=str))
     return 0
 
@@ -542,6 +572,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--hybrid-fallback", action="store_true",
                    help="also report every join x learned model as extraction with a learned fallback: the join's "
                    "selection unless it found no joinable set (fallback__<join>__<learned>)")
+    s.add_argument("--hybrid-cascade", action="store_true",
+                   help="also report rule join -> VLM-schema join -> learned model, each step taken only where the "
+                   "previous join found no joinable set (cascade__<vlm join>__<learned>; needs --join-vlm-schema)")
     s.set_defaults(fn=cmd_evaluate)
 
     s = sub.add_parser("ocr", help="transcribe visible chart text from pixels with a frozen VLM")
@@ -673,6 +706,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--hybrid-fallback", action="store_true",
                    help="also report every join x learned model as extraction with a learned fallback: the join's "
                    "selection unless it found no joinable set (fallback__<join>__<learned>)")
+    s.add_argument("--hybrid-cascade", action="store_true",
+                   help="also report rule join -> VLM-schema join -> learned model, each step taken only where the "
+                   "previous join found no joinable set (cascade__<vlm join>__<learned>; needs --join-vlm-schema)")
     s.set_defaults(fn=cmd_evaluate_sets)
 
     s = sub.add_parser("paraphrase", help="track T1: derived datasets with LLM-paraphrased question text")
@@ -815,6 +851,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--snapshot", required=True, help="snapshot name, e.g. owidg_2026-10-26")
     s.add_argument("--offline", action="store_true")
     s.set_defaults(fn=cmd_fetch_owid_grapher)
+
+    s = sub.add_parser("fetch-fred-graph", help="download (once) the FRED OECD series CSVs for track T4c")
+    _add_storage(s)
+    s.add_argument("--snapshot", required=True, help="snapshot name, e.g. fredg_2026-10-28")
+    s.add_argument("--offline", action="store_true")
+    s.set_defaults(fn=cmd_fetch_fred_graph)
 
     s = sub.add_parser("verify-dataset", help="recheck every file hash of a dataset version")
     _add_storage(s)

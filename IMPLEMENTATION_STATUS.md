@@ -476,8 +476,43 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
     analysis (0.942, 0.924).
   - **Negative:** VLM-schema join + fallback on the clean v1 bridge (`evalsets_hyvlm_bridge_k50`, new
     `vlmschema7b_bridge`, `jp7b_vlm_bridge`): 0.718 vs rule join 0.922; twin confusion 0.233; only 11 / 206
-    abstentions, so the fallback cannot help. The OWID bridge counterpart (`evalsets_hyvlm_pubbridge_k40`) was cut
-    off by the allocation end; its inputs `vlmschema7b_pubbridge` and `jp7b_vlm_pubbridge` are complete.
+    abstentions, so the fallback cannot help. The OWID bridge counterpart (`evalsets_hyvlm_pubbridge_k40`, rerun on
+    sg015 after the sg033 cut-off) repeats it: 0.812 vs 0.894, twin confusion 0.165, 34 / 756 abstentions, hybrid
+    0.816.
+  - **Cascade** (sg015, `scripts/hybrid_fallback.py` second table, from rows): rule join → VLM-schema join →
+    learned. Clean WDI A 1.000, v1 bridge 0.922, OWID bridge 0.922, T4a A 0.961 (N = 2: 0.971), T4a B
+    0.841 / 0.864 zero-shot (N = 2: 0.975). Within 0.02 of the better two-stage hybrid everywhere. Order chosen
+    after seeing the sg033 runs.
+- **`parse_schema` fix** (sg015): Qwen2.5-VL-32B answers the schema prompt in markdown ("- **Y-axis**: Levels",
+  sometimes numbered); keys are now stripped of bullets, numbering and bold. 146 / 1072 (T4a A) and 138 / 992
+  (T4a B) 32B replies had lost their relative / level answer; every 7B parse is unchanged (checked on all
+  `vlmschema7b_*` runs). Test `test_parse_schema_reads_markdown_answers`.
+- **32B schema reader** (sg015, `vlmschema32b_*`, prompt v2 frozen): reads OWID "Change in" charts as well as 7B
+  (48 / 48, fewer false positives) but our renderer's index axes worse (23 / 120 vs 35 / 120 on the v1 bridge).
+- **32B-schema join** (sg015, lane S32, `vlmschema32b_*`, `jp7b_vlm32_*`, `*_vlm32join_*`): T4a A 0.927 alone /
+  cascade 0.982; T4a B 0.957 alone / cascade 0.986 with any learned model (zero-shot or N = 2); abstains on
+  14 / 440 and 6 / 440. Clean v1 bridge 0.675 alone (cascade 0.922). It closes T4a with zero labels; the learned
+  model adds ≤ 0.03.
+- **32B reader, full matrix** (sg015, lane S32T, `vlmschema32b_pubhold`, `jp7b_vlm32_*_para`, `*_vlm32join_t1para_*`,
+  `eval_vlm32join_pubhold_k20`): worse than 7B off OWID-grapher charts. Clean OWID bridge 0.640 (7B 0.812), clean
+  OWID A 0.858 (0.919), T1 cascade 0.914 / 0.641 / 0.720 (7B 0.947 / 0.665 / 0.844). WDI v1 A selections are
+  identical to the 7B reader's on all 206 questions (checked).
+- **32B cascade as a real selector** (sg015, lane H32, `eval_t4a_owidg_vlm32cascade_k20`,
+  `evalsets_t4a_owidgb_vlm32cascade_k40`): reproduces the rows (0.982 / 0.986). Answers: 0.559 (A) / 0.591 (B),
+  below the 7B cascade (0.588 / 0.593 zero-shot, 0.645 at N = 2): higher strict success, not better answers.
+- **Answer accuracy** (sg015, lane HQ, `tableqa_evalsets_{t4a_owidgb,cascade_bridge,cascade_pubbridge}_*`): 7B cascade
+  T4a B 0.645 (N = 2) / 0.593 (zero-shot) vs gold 0.680; clean bridges 0.613 / 0.633 vs gold 0.718 / 0.667.
+- **T4c (FRED) abandoned** (sg015). `chord/data/fred_graph.py`, configs and tests were written and the OECD CSVs
+  fetched (`data/raw/fred_graph/fredg_2026-10-28`, 204 series). FRED's robots.txt disallows `/graph/fredgraph.png`,
+  which the track needs; its server then stopped answering our identified client. Not circumvented. The partial
+  build is `chartlake_lite_fredgraph_INVALID_crashed` (WDI charts only, no FRED image).
+- **Cascade under paraphrase** (sg015, lane T1V, `vlmschema7b_pubhold`, `jp7b_vlm_*_para`, `*_vlmjoin_t1para_*`):
+  0.665 / 0.947 / 0.665 / 0.844 (WDI A / OWID A / v1 bridge / OWID bridge), below the parsed join + learned
+  (0.709 / 0.996 / 0.728 / 0.913). Clean OWID A: VLM join 0.919, cascade 0.999.
+- **`--hybrid-cascade`** (sg015; `evaluate`, `evaluate-sets`; `chord/evaluation/run.py` `chain_selections`,
+  `cascade_triples`, `hybrid_methods`). `fallback_selections` and `cascade_selections` are now both
+  `chain_selections` over 2 or 3 stages; each selection records `stage`. Reproduces the row analysis exactly on
+  T4a Stage A (`eval_t4a_owidg_cascade_k20`, CPU). Tests: 174 passed, 2 skipped.
   - T1 Stage A (`eval_hy_t1para_{wdi_v1,pubhold}_k20`): rule join + pair 0.558 WDI (+ OCR pair) and 0.649 OWID
     (image-only pair), above both parts; the parsed join is at the pool ceiling (0.709, 0.996) and unchanged.
 - **GPU.** Lane L33 ran the remaining 32B reranker configs (T1 OWID A, clean v2 bridge, T1 OWID bridge); all done.

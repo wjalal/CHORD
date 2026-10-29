@@ -138,6 +138,17 @@ def test_parse_schema_reads_prompt_v2_answers():
     assert parse_schema("group: female\ny-axis: changes\nmeasure: x\nyears: 2016")["relative"] is True
 
 
+def test_parse_schema_reads_markdown_answers():
+    from chord.retrieval.derender import parse_schema
+
+    v = parse_schema("- **Group**: Male\n- **Y-axis**: Changes\n- **Measure**: Share expected to survive to age 65\n"
+                     "- **Years**: 2016 to 2020")
+    assert v == {"role": "male", "relative": True, "measure": "share expected to survive to age 65",
+                 "years": [2016, 2020]}
+    v = parse_schema("1. **Group**: female\n2. **Y-axis**: levels\n3. **Measure**: unemployment rate\n4. **Years**: 2020")
+    assert v == {"role": "female", "relative": False, "measure": "unemployment rate", "years": [2020]}
+
+
 def test_fallback_uses_learned_selection_only_where_the_join_found_nothing_joinable():
     from chord.evaluation.run import fallback_pairs, fallback_selections
     from chord.schemas import SelectionRecord
@@ -155,3 +166,29 @@ def test_fallback_uses_learned_selection_only_where_the_join_found_nothing_joina
     names = ["top2", "derender_join_x", "learned_set_s42", "hybrid_learned_set_s42", "learned_pair_best_pair",
              "fallback__derender_join_x__learned_set_s42"]
     assert fallback_pairs(names) == [("derender_join_x", "learned_set_s42")]
+
+
+def test_cascade_takes_rule_then_vlm_join_then_learned_where_each_join_found_nothing_joinable():
+    from chord.evaluation.run import cascade_selections, cascade_triples, hybrid_methods
+    from chord.schemas import SelectionRecord
+
+    def rec(qid, method, sel, compat):
+        return SelectionRecord(qid, method, ["a", "b", "c"], sel, {}, compat, None, {}, "unknown", None, False, 1.0)
+
+    rule = {"q1": rec("q1", "r", ["a", "b"], 1.0), "q2": rec("q2", "r", ["a", "c"], 0.0),
+            "q3": rec("q3", "r", ["b", "c"], 0.0)}
+    vlm = {"q1": rec("q1", "v", ["b", "c"], 1.0), "q2": rec("q2", "v", ["b", "a"], 0.5),
+           "q3": rec("q3", "v", ["a", "c"], None)}
+    learned = {q: rec(q, "l", ["c", "b"], 0.4) for q in rule}
+    out = cascade_selections(rule, vlm, learned, "cascade__v__l")
+    assert [out[q].selected_chart_ids for q in ("q1", "q2", "q3")] == [["a", "b"], ["b", "a"], ["c", "b"]]
+    assert [out[q].score_components["stage"] for q in ("q1", "q2", "q3")] == [0, 1, 2]
+    names = ["bm25_derender_join_x", "bm25_derender_join_x_llmparse", "bm25_derender_join_x_llmparse_vlmschema",
+             "bm25_derender_join_y_llmparse_vlmschema", "bm25_learned_set_s42",
+             "fallback__derender_join_x__learned_set_s42"]
+    assert cascade_triples(names) == [("bm25_derender_join_x", "bm25_derender_join_x_llmparse_vlmschema",
+                                       "bm25_learned_set_s42")]
+    combos = hybrid_methods(names, fallback=False, cascade=True, prefix="bm25_")
+    assert combos == [("cascade__derender_join_x_llmparse_vlmschema__learned_set_s42",
+                       ["bm25_derender_join_x", "bm25_derender_join_x_llmparse_vlmschema", "bm25_learned_set_s42"])]
+    assert len(hybrid_methods(names, fallback=True, cascade=False, prefix="bm25_")) == 4

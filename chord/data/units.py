@@ -157,5 +157,18 @@ for _m in [
             "Average effective age of retirement, women", "female"),
     Measure("male_retirement_age", "male_retirement_age", "duration",
             "Average effective age of retirement, men", "male"),
+    # Track T4c (FRED charts of OECD series; chord/data/fred_graph.py)
+    Measure("female_activity_rate_1564", "female_activity_rate_1564", "ratio",
+            "Activity rate, women aged 15 to 64", "female"),
+    Measure("male_activity_rate_1564", "male_activity_rate_1564", "ratio",
+            "Activity rate, men aged 15 to 64", "male"),
+    Measure("total_activity_rate_1564", "total_activity_rate_1564", "ratio",
+            "Activity rate, people aged 15 to 64", "total"),
+    Measure("female_employment_rate_1564", "female_employment_rate_1564", "ratio",
+            "Employment rate, women aged 15 to 64", "female"),
+    Measure("male_employment_rate_1564", "male_employment_rate_1564", "ratio",
+            "Employment rate, men aged 15 to 64", "male"),
+    Measure("total_employment_rate_1564", "total_employment_rate_1564", "ratio",
+            "Employment rate, people aged 15 to 64", "total"),
 ]:
     register_measure(_m)

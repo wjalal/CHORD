@@ -500,6 +500,7 @@ rows).**
 | T4a B: frozen *parsed* join + any learned set | 0.327 | 6 / 440 | 0.24–0.92 | 0.327 |
 | Clean bridges v1 / v2 / OWID (rule join + pool-negative set) | 0.922 / 0.946 / 0.894 | 16 / 18 / 87 | 0.83–0.86 | 0.942 / 0.961 / 0.924 |
 | Clean v1 bridge: **VLM-schema** join + pool-negative set (real run) | 0.718 | 11 / 206 | 0.828 | 0.718 |
+| Clean OWID bridge: **VLM-schema** join + pool-negative set (real run) | 0.812 | 34 / 756 | 0.857 | 0.816 (0.815–0.816) |
 | T1 WDI v1 A: rule join + pair (+ OCR / image only; real run) | 0.359 | 141 / 206 | 0.531 / 0.492 | 0.558 / 0.526 |
 | T1 WDI v1 A: *parsed* join + either pair (real run) | 0.709 | 60 / 206 | 0.531 / 0.492 | 0.709 (pool ceiling 0.714) |
 | T1 OWID A: rule join + pair (+ OCR / image only; real run) | 0.393 | 619 / 756 | 0.422 / 0.585 | 0.512 / 0.649 |
@@ -521,16 +522,107 @@ rows).**
   - The frozen parsed join almost never abstains (6–8 questions). It confidently picks joinable-looking relative
     twins, so the fallback cannot help (0.373 → 0.386).
   - The rule join and the VLM-schema join abstain where they are unsure.
-- **The VLM-schema join is confidently wrong on our own renderer** (sg033, `evalsets_hyvlm_bridge_k50`).
+- **The VLM-schema join is confidently wrong on our own renderer** (sg033 `evalsets_hyvlm_bridge_k50`, sg015
+  `evalsets_hyvlm_pubbridge_k40`).
   - On the clean v1 bridge it scores 0.718 against the rule join's 0.922, with twin confusion 0.233 against
     0.029. It abstains on only 11 / 206 questions, so the fallback cannot recover (hybrid 0.718).
+  - The clean OWID bridge repeats it: 0.812 against 0.894, twin confusion 0.165 against 0.060, 34 / 756
+    abstentions, hybrid 0.816.
   - This matches its clean WDI v1 Stage A miss (0.913): it reads the renderer's index axes as levels.
+  - **Scale doesn't fix it** (sg015, `vlmschema32b_*`, same frozen prompt v2). Relative charts read as relative,
+    scored against the render specs (evaluation only):
+
+    | Reader | OWID "Change in" (T4a A / B) | Our "index, 2016 = 100" (v1 bridge / WDI v1 / OWID bridge) |
+    |---|---|---|
+    | Qwen2.5-VL-7B | 48 / 48 and 48 / 48 (29 / 31 false positives) | 35 / 120, 33 / 120, 80 / 185 (none false) |
+    | Qwen2.5-VL-32B | 48 / 48 and 48 / 48 (21 / 21 false positives) | 23 / 120, 22 / 120, 32 / 185 (none false) |
+
+    Both read OWID's relative charts. Neither treats an index axis as a change, and the larger model less often:
+    the prompt asks "levels or changes", and an index reads as a level. This is a prompt-semantics miss, not a
+    capacity one.
+- **With the 32B reader, extraction closes T4a without labels** (sg015, lane S32: `eval_t4a_owidg_vlm32join_k20`,
+  `evalsets_t4a_owidgb_vlm32join_k40`; same tables, same parser, same prompt; 32B only reads the schema).
+
+  | Test strict success (3 learned seeds) | VLM join alone | VLM + learned | Cascade | Learned alone |
+  |---|---:|---:|---:|---:|
+  | T4a A, zero-shot pair (7B reader in brackets) | 0.927 (0.784) | 0.981 (0.961) | **0.982** (0.961) | 0.925 |
+  | T4a B, zero-shot pool-negative set | 0.957 (0.798) | 0.958 (0.864) | **0.986** (0.864) | 0.243 |
+  | T4a B, zero-shot image-only set | 0.957 | 0.965 | **0.987** | 0.352 |
+  | T4a B, set with N = 2 | 0.957 | 0.964 | **0.986** | 0.471 |
+  | Clean v1 bridge (32B reader) | 0.675 | 0.675 | 0.922 | 0.828 |
+  | Clean OWID bridge (32B reader) | 0.640 | 0.640 | 0.902 | 0.857 |
+  | Clean WDI v1 A (32B reader; selections identical to 7B on all 206, checked) | 0.913 | 0.913 | 1.000 | 0.903 |
+  | Clean OWID A (32B reader) | 0.858 | 0.858 | 0.999 | 0.610 |
+  | T1 OWID A / v1 bridge / OWID bridge (32B reader) | 0.889 / 0.534 / 0.667 | — | 0.914 / 0.641 / 0.720 | 0.585 / 0.524 / 0.790 |
+
+  - The 32B-schema join abstains on only 14 (A) and 6 (B) of 440 questions, so the learned model decides almost
+    nothing: the cascade is 0.986 on B with any learned model, including ones that score 0.24 alone.
+  - That equals the join a person repaired after seeing its T4a failures (0.968 / 0.986), with no diagnosis and
+    no labels.
+  - **The 32B reader is not better everywhere.** On our renderer and under paraphrase it is worse than the 7B
+    reader (clean OWID bridge 0.640 vs 0.812; T1 OWID bridge cascade 0.720 vs 0.844), because it reads index axes
+    as levels more often. Its T4a gain is specific to OWID's "Change in" convention, which it reads with fewer
+    false positives.
+  - **Answers** (table-qa, 7B tables; gold evidence 0.680 / 0.718 / 0.667 on T4a B / v1 bridge / OWID bridge):
+    the 7B cascade answers 0.645 (N = 2) and 0.593 (zero-shot) on T4a B against the VLM join's 0.520 and the rule
+    join's 0.445; on the clean bridges 0.613 / 0.633, level with the rule-join hybrid (0.621 / 0.621) and above the
+    learned set alone (0.550 / 0.584). The oracle *set* answers worse than the cascade (0.557 on T4a B): it
+    guarantees composability, not readability.
+  - **At the answer level the 32B pipeline does not win** (sg015, lane H32: `*_vlm32cascade_*`, real selectors,
+    reproducing the row analysis exactly; table-qa with 7B tables):
+
+    | T4a answers correct | Stage A (gold 0.659) | Stage B (gold 0.680) |
+    |---|---:|---:|
+    | 7B-reader cascade, zero-shot learned | **0.588** | 0.593 |
+    | 7B-reader cascade, N = 2 | — | **0.645** |
+    | 32B-reader cascade, any learned model | 0.559 | 0.591 |
+    | 32B-reader VLM join, alone / + learned | 0.552 / 0.583–0.586 | 0.600 / 0.602 |
+    | Learned alone (zero-shot / N = 2) | 0.556 / 0.570 | 0.207–0.235 / 0.295 |
+
+    Its higher strict success (0.986 vs 0.864 on B) picks composable sets that the 7B table reader answers less
+    often. The best answer pipeline on T4a is the 7B cascade, where the learned model decides more questions.
+  - **Consequence for the method claim:** on T4a the learned component adds at most 0.03 over a zero-shot
+    extraction pipeline with a 32B schema reader. Under the pre-registered rule the hybrids still beat the
+    *frozen parsed* join (0.373 / 0.327), but a reviewer will compare against this 32B pipeline, and learned
+    compatibility would need to beat it on T4b.
   - So the hybrid's gain depends on the extraction stage abstaining when unsure. The VLM-schema join does that on
     OWID charts but not on ours. This is a caveat for pre-registering it for T4b (see NEXT_NODE_PLAN item 5).
   - The clean rule-join hybrids above were rerun as real selectors (`evalsets_hy_bridge_k50`,
     `evalsets_hy_pubbridge_k40`) and match the row analysis exactly (0.942; 0.927 / 0.931 / 0.914).
-  - The OWID bridge VLM-schema run (`evalsets_hyvlm_pubbridge_k40`) was cut off when the sg033 allocation ended;
-    its VLM-schema and parse inputs (`vlmschema7b_pubbridge`, `jp7b_vlm_pubbridge`) are complete.
+  - The OWID bridge run was cut off on sg033 (`evalsets_hyvlm_pubbridge_k40_INVALID_cutoff`) and rerun on sg015.
+- **A cascade avoids both failures** (sg015, `scripts/hybrid_fallback.py`, second table; exact from existing rows).
+  Use the rule join; where it abstains, the VLM-schema join; where that abstains too, the learned model. The gate
+  is the same at both steps (join score 0). *The order was chosen after the sg033 runs above, so this is not a
+  pre-registered result.*
+
+  | Test strict success (3 learned seeds) | Rule + learned | VLM + learned | Cascade |
+  |---|---:|---:|---:|
+  | Clean WDI v1 A (pair + OCR) | 1.000 | 0.913 | **1.000** |
+  | Clean v1 bridge B | **0.942** | 0.718 | 0.922 |
+  | Clean OWID bridge B | **0.924** | 0.816 | 0.922 |
+  | T4a A, zero-shot pair | 0.957 | **0.961** | **0.961** |
+  | T4a A, pair with N = 2 | 0.960 | **0.971** | **0.971** |
+  | T4a B, zero-shot image-only / pool-negative set | 0.722 / 0.743 | **0.841 / 0.864** | **0.841 / 0.864** |
+  | T4a B, pool-negative set with N = 2 | 0.940 | **0.975** | **0.975** |
+  | Clean OWID A (image-only pair) | **0.999** | 0.919 | **0.999** |
+  | T1 WDI v1 A (pair + OCR; parsed join + learned 0.709) | 0.558 | 0.631 | 0.665 |
+  | T1 OWID A (image-only pair; parsed join 0.996) | 0.649 | 0.943 | 0.947 |
+  | T1 v1 bridge (parsed join + learned 0.728) | 0.576 | 0.563 | 0.665 |
+  | T1 OWID bridge (parsed join + learned 0.913) | 0.818 | 0.828 | 0.844 |
+
+  - **Under paraphrase the cascade trails the parsed join** (sg015, lane T1V, `*_vlmjoin_t1para_*`). The rule join
+    abstains on most paraphrases (141–632 questions) and hands them to the VLM-schema join, whose parse against
+    the VLM's measure names is weaker than the parse against the titles (0.563–0.943 vs 0.709–0.996).
+  - No single cascade order wins everywhere: putting the *parsed* rule join first would fix T1 but break T4a,
+    where it is confidently wrong (0.373 with 6–8 abstentions).
+
+  - It is never more than 0.02 below the better two-stage hybrid, while each two-stage hybrid loses 0.10–0.20 on
+    one track.
+  - Its clean-bridge cost is the VLM join's wrong picks on the rule join's abstentions (5 of 16 on v1).
+  - On T4a, the VLM join resolves every question the rule join abstains on that it can (the cascade equals the
+    VLM hybrid exactly).
+  - As a real selector (`--hybrid-cascade`, `cascade__<vlm join>__<learned>`) it reproduces the row analysis
+    exactly on T4a Stage A (`eval_t4a_owidg_cascade_k20`: 0.952 / 0.970 / 0.961).
 - **Under paraphrase (T1, sg033 `evalsets_hy_t1para_*`)** the hybrid beats both of its parts on both bridges.
   - The fallback rescues the rule join: 0.354 → 0.576 (v1) and 0.329 → 0.818 (OWID), above the learned model
     alone (0.524 / 0.790).
@@ -543,7 +635,8 @@ rows).**
   supplies the decisions that extraction cannot make, at no labelling cost.
   - Caveat: this is an analysis of a gate fixed in advance, run on rows already produced; the T4a test set was
     seen when the VLM-schema join was built (its prompt was chosen on train charts only).
-  - T4b should evaluate the hybrid as a pre-registered method.
+  - T4b should evaluate the hybrid as a pre-registered method; the cascade is the candidate (NEXT_NODE_PLAN item
+    5). Its behaviour under paraphrase and with a 32B schema reader is being measured on sg015.
 
 ### Style + family holdout (`chartlake_lite_wdi_v1_holdout_unemployment_style`)
 
@@ -1162,6 +1255,7 @@ from the current repo copy.
 | 4 | mdalwai | sg016, 66590354 | 25 | 13.3 h* | 12.0 h* |
 | 5 | wjalal | sg031, 66627312 | 95 | 23.9 h† | 11.3 h† |
 | 6 | sislam76 | sg033, 66719962 | 17 | 12.1 h‡ | 14.2 h‡ |
+| 7 | sachinde | sg015, 66828835 | 50 | 12.6 h§ | 13.3 h§ |
 
 \* Counted at 00:00 MST on 2026-10-26, with `llm32b_v2_pubbridge_k40` still running (it finished at 01:35 MST) and the job due to end at
 about 02:10. The count includes the two `_INVALID` reranker runs.
@@ -1173,6 +1267,11 @@ ends at about 03:35. The count includes the runs later renamed `_INVALID_regions
 still running (it was cut off by the allocation end). The window covers the `--hybrid-fallback` code, the three
 remaining 32B reranker runs, and the hybrid runs (T4a B, T1 A/B, clean bridges, VLM-schema on the clean bridges).
 The GPU was idle from 07:14 to about 11:00 with nothing queued.
+
+§ Counted at 02:55 MST on 2026-10-29, about 2.4 h before the job ended, all runs finished. The window covers
+the cascade, `--hybrid-cascade`, the 32B schema reader on every track, answer accuracy for the hybrids and
+cascades, and the abandoned FRED track (T4c). The GPU was idle from about 19:11 to 02:00: a FRED render had died
+and the only wait watched for its images.
 
 - Window 1 alone: the first preliminary pipeline (4 encodes, OCR of 360 charts, 30 pair trainings, 9 evaluations)
   took about 0.41 h of job wall time, inside an interactive allocation held for about 3.2 h.

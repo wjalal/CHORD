@@ -127,16 +127,20 @@ class VLMSchemaTranscriber(VLMTranscriber):
 
 def parse_schema(text: str) -> dict:
     """-> {"role": "female" | "male" | None, "relative": bool | None, "measure": str, "years": [int]}.
-    Accepts "group: ..." lines, or the four answers as bare lines in prompt order (as Qwen2.5-VL-7B replies)."""
+    Accepts "group: ..." lines, also as markdown ("- **Group**: ...", "2. **Y-axis**: ...", as Qwen2.5-VL-32B
+    replies), or the four answers as bare lines in prompt order (as Qwen2.5-VL-7B replies)."""
     out = {"role": None, "relative": None, "measure": "", "years": []}
     lines = [ln.strip() for ln in text.lower().splitlines() if ln.strip()]
     keys = ("group", "values", "measure", "years")
-    lines = [ln.replace("y-axis:", "values:", 1) for ln in lines]  # prompt v2 names the second answer "y-axis"
-    if not any(ln.partition(":")[0].strip(" -*") in keys for ln in lines):
+
+    def key_of(line: str) -> str:  # strip bullets, numbering and bold; prompt v2 names the second answer "y-axis"
+        k = re.sub(r"^[\s\-*\d.)]*|[\s*]*$", "", line.partition(":")[0])
+        return "values" if k == "y-axis" else k
+
+    if not any(key_of(ln) in keys for ln in lines):
         lines = [f"{k}: {v}" for k, v in zip(keys, lines)]
     for line in lines:
-        key, _, val = line.partition(":")
-        key, val = key.strip(" -*"), val.strip()
+        key, val = key_of(line), line.partition(":")[2].strip(" *")
         if key == "group":
             out["role"] = ("female" if re.match(r"(female|wom[ae]n|girls?)\b", val) else
                            "male" if re.match(r"(male|m[ae]n|boys?)\b", val) else None)

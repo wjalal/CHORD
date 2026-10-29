@@ -472,7 +472,7 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
                       derender_join: list[str] | None = None, query_runs: list[str] | None = None,
                       pool_dataset: str | None = None, join_parse: str | None = None,
                       join_posthoc_rel: bool = False, join_vlm: tuple[str, str] | None = None,
-                      hybrid_fallback: bool = False) -> int:
+                      hybrid_fallback: bool = False, hybrid_cascade: bool = False) -> int:
     """Stage B evaluation on BM25+OCR pools: top-2, top-3, best learned pair, pairwise-mean set
     ablation, learned set model(s), the derender-then-join baseline(s) (one per ``derender_join``
     run) and the oracle set ceiling. Set-model and join beta are tuned on dev.
@@ -483,7 +483,7 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
     from chord.compatibility.predict import LearnedPairScorer
     from chord.compatibility.set_model import EntityCoverage, LearnedSetScorer
     from chord.evaluation.evaluate import compare_methods, evaluate_method, summarize
-    from chord.evaluation.run import BETAS, KS, fallback_pairs, fallback_selections, report_markdown
+    from chord.evaluation.run import BETAS, KS, chain_selections, hybrid_methods, report_markdown
     from chord.retrieval.base import retrieve_all
     from chord.retrieval.bm25 import OCRBM25Retriever
     from chord.retrieval.embed import load_chart_texts
@@ -518,7 +518,7 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
                                            "query_runs": query_runs or [], "pool_dataset": pool_dataset,
                                            "join_parse": join_parse, "join_posthoc_rel": join_posthoc_rel,
                                            "join_vlm": list(join_vlm) if join_vlm else None,
-                                           "hybrid_fallback": hybrid_fallback},
+                                           "hybrid_fallback": hybrid_fallback, "hybrid_cascade": hybrid_cascade},
                ds.dataset_hash)
     qmap = ds.questions_by_id()
     pool_q = pool_texts(data_root, ds, pool_dataset)
@@ -644,10 +644,9 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
             write_jsonl(out / split / "eval" / f"{name}_rows.jsonl", rows)
             write_jsonl(out / split / "selections" / f"{name}.jsonl", [to_dict(s) for _, s in sorted(sels.items())])
             res[name] = {"rows": rows, "summary": summarize(rows, KS, seed=seed)}
-        for jn, ln in fallback_pairs(list(res)) if hybrid_fallback else []:  # extraction, learned fallback
-            name = f"fallback__{jn}__{ln}"
+        for name, stages in hybrid_methods(list(res), hybrid_fallback, hybrid_cascade):  # extraction, learned fallback
             qs = [q for q in ds.questions if q.split == split]
-            sels = fallback_selections(all_sels[jn], all_sels[ln], name)
+            sels = chain_selections([all_sels[n] for n in stages], name)
             rows = evaluate_method(qs, ranked[split], sels, ds.store, KS)
             write_jsonl(out / split / "eval" / f"{name}_rows.jsonl", rows)
             write_jsonl(out / split / "selections" / f"{name}.jsonl", [to_dict(s) for _, s in sorted(sels.items())])
@@ -929,7 +928,7 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
                  derender_join: list[str] | None = None, query_runs: list[str] | None = None,
                  pool_dataset: str | None = None, join_parse: str | None = None,
                  join_posthoc_rel: bool = False, join_vlm: tuple[str, str] | None = None,
-                 hybrid_fallback: bool = False) -> int:
+                 hybrid_fallback: bool = False, hybrid_cascade: bool = False) -> int:
     from chord.evaluation.run import KS, report_markdown, run_methods
     from chord.retrieval.base import RandomRetriever, retrieve_all
     from chord.retrieval.bm25 import BM25Retriever
@@ -968,7 +967,8 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
               "ocr": ocr_rel, "twin_density": twin_density, "corpus_size": len(corpus),
               "derender_join": derender_join or [], "query_runs": query_runs or [], "pool_dataset": pool_dataset,
               "join_parse": join_parse, "join_posthoc_rel": join_posthoc_rel,
-              "join_vlm": list(join_vlm) if join_vlm else None, "hybrid_fallback": hybrid_fallback}
+              "join_vlm": list(join_vlm) if join_vlm else None, "hybrid_fallback": hybrid_fallback,
+              "hybrid_cascade": hybrid_cascade}
     pool_q = pool_texts(data_root, ds, pool_dataset)
     create_run(data_root, out_rel, owner, params, ds.dataset_hash, exist_ok=overwrite)
 
@@ -1008,7 +1008,7 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
                     [{"question_id": qid, "method": r.name, "topk": hits}
                      for qid, hits in sorted(ranked.items())])
         res = run_methods(qs, ranked, corpus, ds.store, r.name, k, seed, learned=learned,
-                          hybrid_fallback=hybrid_fallback)
+                          hybrid_fallback=hybrid_fallback, hybrid_cascade=hybrid_cascade)
         for name, v in res.items():
             write_jsonl(out / split / "eval" / f"{name}_rows.jsonl", v["rows"])
             write_jsonl(out / split / "selections" / f"{name}.jsonl",

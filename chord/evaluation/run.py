@@ -33,7 +33,8 @@ def tune_beta(questions, ranked, corpus, store, scorer, k: int, betas=BETAS) -> 
 
 
 def run_methods(questions, ranked: dict, corpus, store, retriever: str, k: int, seed: int,
-                n_boot: int = 2000, learned: dict | None = None, hybrid_fallback: bool = False) -> dict:
+                n_boot: int = 2000, learned: dict | None = None, hybrid_fallback: bool = False,
+                hybrid_cascade: bool = False) -> dict:
     """``questions`` are private records (for the evaluator); selectors only see ``to_public()``.
     ``learned`` maps a name to (PairScorer, SelectionWeights) whose weights were fixed on dev."""
     qmap = {q.question_id: q for q in questions}
@@ -53,9 +54,8 @@ def run_methods(questions, ranked: dict, corpus, store, retriever: str, k: int, 
         rows = evaluate_method(questions, ranked, sels, store, KS)
         out[name] = {"selections": sels, "rows": rows, "weights": vars(weights),
                      "summary": summarize(rows, KS, n_boot=n_boot, seed=seed)}
-    for j, m in fallback_pairs(list(out)) if hybrid_fallback else []:
-        name = f"fallback__{j.removeprefix(retriever + '_')}__{m.removeprefix(retriever + '_')}"
-        sels = fallback_selections(out[j]["selections"], out[m]["selections"], name)
+    for name, stages in hybrid_methods(list(out), hybrid_fallback, hybrid_cascade, prefix=retriever + "_"):
+        sels = chain_selections([out[n]["selections"] for n in stages], name)
         rows = evaluate_method(questions, ranked, sels, store, KS)
         out[name] = {"selections": sels, "rows": rows, "weights": {}, "summary": summarize(rows, KS, n_boot=n_boot,
                                                                                           seed=seed)}
@@ -67,27 +67,61 @@ def run_methods(questions, ranked: dict, corpus, store, retriever: str, k: int, 
     return out
 
 
+_COMBINED = ("fallback", "cascade")
+
+
 def fallback_pairs(names) -> list[tuple[str, str]]:
     """(join, learned) method names to combine with ``fallback_selections``: every derender-then-join method
     with every learned pair / set model (hybrids, pairwise-mean and earlier fallbacks excluded)."""
-    joins = [n for n in names if "derender_join" in n and not n.startswith("fallback")]
-    learned = [n for n in names if "learned_" in n and not n.startswith(("fallback", "hybrid_"))
+    joins = [n for n in names if "derender_join" in n and not n.startswith(_COMBINED)]
+    learned = [n for n in names if "learned_" in n and not n.startswith(_COMBINED + ("hybrid_",))
                and "best_pair" not in n]
     return [(j, m) for j in joins for m in learned]
+
+
+def cascade_triples(names) -> list[tuple[str, str, str]]:
+    """(rule join, VLM-schema join, learned) for ``cascade_selections``: each VLM-schema join whose rule-join
+    base (the same tables, no parse) ran too, with every learned model."""
+    out = []
+    for vlm, m in fallback_pairs(names):
+        rule = vlm.replace("_llmparse_vlmschema", "")
+        if vlm.endswith("_vlmschema") and rule in names:
+            out.append((rule, vlm, m))
+    return out
+
+
+def hybrid_methods(names, fallback: bool, cascade: bool, prefix: str = "") -> list[tuple[str, list[str]]]:
+    """(method name, stage method names) for every requested combination of existing methods."""
+    short = (lambda n: n.removeprefix(prefix))
+    return ([(f"fallback__{short(j)}__{short(m)}", [j, m]) for j, m in fallback_pairs(names)] if fallback else []) \
+        + ([(f"cascade__{short(v)}__{short(m)}", [r, v, m]) for r, v, m in cascade_triples(names)] if cascade else [])
+
+
+def chain_selections(stages: list[dict], method: str) -> dict:
+    """Each question takes the first stage whose selected set has a nonzero join score (a public signal), and the
+    last stage (the learned model) when none has. ``score_components`` records the stage used."""
+    from dataclasses import replace
+
+    out = {}
+    for qid in stages[0]:
+        i = next((i for i, st in enumerate(stages[:-1]) if st[qid].pair_compatibility), len(stages) - 1)
+        pick = stages[i][qid]
+        out[qid] = replace(pick, method=method,
+                           score_components={**pick.score_components, "fallback_used": i > 0, "stage": i})
+    return out
 
 
 def fallback_selections(join_sels: dict, learned_sels: dict, method: str) -> dict:
     """Extraction with a learned fallback: the join's selection, unless the join found no joinable set (its
     selected set has join score 0, a public signal), in which case the learned model's. The gate was fixed on
     the synthetic bridges before track T4a (``scripts/hybrid_fallback.py`` gives the same numbers from rows)."""
-    from dataclasses import replace
+    return chain_selections([join_sels, learned_sels], method)
 
-    out = {}
-    for qid, s in join_sels.items():
-        pick = s if s.pair_compatibility else learned_sels[qid]
-        out[qid] = replace(pick, method=method,
-                           score_components={**pick.score_components, "fallback_used": not s.pair_compatibility})
-    return out
+
+def cascade_selections(rule_sels: dict, vlm_sels: dict, learned_sels: dict, method: str) -> dict:
+    """Rule join, then the VLM-schema join where the rule join found nothing joinable, then the learned model
+    where both did (sg015; ``scripts/hybrid_fallback.py`` second table gives the same numbers from rows)."""
+    return chain_selections([rule_sels, vlm_sels, learned_sels], method)
 
 
 def _fmt(stat: dict) -> str:
