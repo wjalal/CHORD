@@ -504,6 +504,9 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
   provenance labels as targets. Synthetic test: relative 18 / 18, role 0.988. Zero-shot OWID: role 275 / 275,
   relative 9 / 38 (image) or 25 / 38 (+ OCR text); with 2 / 5 / 10 OWID train lineages (`--keep-holdout`) relative
   38 / 38 at 2 / 6 / 3 false positives; the log head over-fires on OWID (~75 false positives at every N).
+- **`scripts/facet_schema.py`** (sg027): writes a VLM schema run whose relative / level answer comes from a linear facet
+  head (runs `facetschema7b_{bridge,pubbridge}`); its evaluation was stopped at the node switch (NEXT_NODE_PLAN
+  roadmap item 1).
 - **T4a × paraphrase** (sg027, `para_phi4_t4a`, `chartlake_lite_owidgrapher{,_bridge}_para`, `*_t4a_para_*`): learned
   pair zero-shot 0.902 (A); VLM-schema join 0.591 / 0.891 (7B / 32B reader) on A, 0.605 / 0.911 on B; cascade
   0.916 / 0.930 (A), 0.707 (7B, zero-shot) / 0.914 (32B) on B; frozen parsed join 0.332 / 0.314; 32B reranker A 0.723,

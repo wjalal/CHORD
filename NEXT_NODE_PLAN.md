@@ -96,6 +96,14 @@ Ordered next steps (GPU nodes):
    zero-shot. This is the method main.tex proposes, and the probe says it targets exactly the VLM readers' failure.
    Probe evidence (sg027): 2 labelled OWID lineages take the relative facet from 9 / 38 to 38 / 38 (2 false
    positives); the log facet needs a better signal on OWID (75 false positives).
+   **Started, not finished (sg027, stopped at the node switch):** `scripts/facet_schema.py` built
+   `runs/facetschema7b_{bridge,pubbridge}` (the 7B VLM schema with its relative / level answer replaced by a linear
+   facet head trained on each dataset's train charts; 114 / 960 and 138 / 1415 answers changed). The evaluation
+   (lane FS, CPU, about 45 min each) was stopped; partial dirs are `evalsets_facetschema_*_INVALID_stopped`. First
+   thing on the next node:
+   `bash /scratch/wjalal/chord/runs/logs/q_FS_facetschema.sh bridge chartlake_lite_wdi_v1_bridge 50` and
+   `... pubbridge chartlake_lite_publisher_holdout_owid_bridge 40` (tmux, one window each). Compare the VLM-schema
+   join and cascade with `evalsets_hyvlm_*` (0.718 / 0.812) and the rule join (0.922 / 0.894).
 2. **A second renderer** (Plotly or Vega-Lite) with different index / relative / log conventions. It gives a
    renderer-holdout track with exact ground truth and no scraping (FRED was abandoned over robots.txt).
 3. **Composable Recall@k and Alignment-F1.** Once facet heads exist, `predicted_alignment` can be filled.
