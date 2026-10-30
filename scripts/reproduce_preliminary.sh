@@ -10,4 +10,5 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
 "$PYTHON" scripts/make_figures.py --data-root "$DATA_ROOT"
 "$PYTHON" scripts/report_tables.py --data-root "$DATA_ROOT" > reports/tables_generated.md
-echo "wrote reports/figures/*.png|json and reports/tables_generated.md"
+"$PYTHON" scripts/hybrid_fallback.py --data-root "$DATA_ROOT" > reports/tables_hybrid_generated.md  # fallback + cascade
+echo "wrote reports/figures/*.png|json, reports/tables_generated.md and reports/tables_hybrid_generated.md"
