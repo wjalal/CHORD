@@ -356,6 +356,76 @@ def answer_figure(runs: Path, out: Path) -> dict:
     return data
 
 
+A = "bm25_visible_text_ocr_"
+TRACK_METHODS = [  # (label, method key without seed suffix); learned keys end in "_s" and are seed-averaged
+    ("Join + 7B question parse (frozen reference)", "parsed"),
+    ("VLM-schema join, 7B reader", "vlm7"),
+    ("VLM-schema join, 32B reader", "vlm32"),
+    ("Learned, zero-shot", "learned"),
+    ("Cascade, 7B reader + zero-shot learned", "cas7"),
+    ("Cascade, 32B reader + zero-shot learned", "cas32"),
+]
+TRACKS = {  # title -> (prefix, tag, learned stem, oracle key, run per method)
+    "T4a Stage A": (A, "owidg", "pair_so400m_owidg_zs", "oracle_compat_UPPER_BOUND",
+                    {"parsed": "eval_t4a_owidg_k20", "7": "eval_t4a_owidg_cascade_k20",
+                     "32": "eval_t4a_owidg_vlm32cascade_k20"}),
+    "T4a Stage B": ("", "owidgb", "setcovpool_so400m_ocr_owidgb_zs", "oracle_set_UPPER_BOUND",
+                    {"parsed": "evalsets_t4a_owidgb_k40", "7": "evalsets_t4a_owidgb_cascade_k40",
+                     "32": "evalsets_t4a_owidgb_vlm32cascade_k40"}),
+    "T4a x paraphrase, Stage A": (A, "owidg", "pair_so400m_owidg_zs", "oracle_compat_UPPER_BOUND",
+                                  {"parsed": "eval_t4a_para_vlmcascade_k20", "7": "eval_t4a_para_vlmcascade_k20",
+                                   "32": "eval_t4a_para_vlm32cascade_k20"}),
+    "T4a x paraphrase, Stage B": ("", "owidgb", "setcovpool_so400m_ocr_owidgb_zs", "oracle_set_UPPER_BOUND",
+                                  {"parsed": "evalsets_t4a_para_vlmcascade_k40", "7": "evalsets_t4a_para_vlmcascade_k40",
+                                   "32": "evalsets_t4a_para_vlm32cascade_k40"}),
+}
+
+
+def _strict(runs: Path, run: str, key: str) -> dict:
+    """Mean / min / max strict success of ``key`` (``..._s`` = mean over seeds 42-44) in a run's test report."""
+    t = json.loads((runs / run / "report.json").read_text())["splits"]["test"]
+    keys = [f"{key}{s}" for s in (42, 43, 44)] if key.endswith("_s") else [key]
+    v = [t[k]["summary"]["metrics"]["strict_composable_success"]["mean"] for k in keys]
+    return {"mean": st.mean(v), "min": min(v), "max": max(v), "n_seeds": len(v)}
+
+
+def tracks_figure(runs: Path, out: Path) -> dict:
+    """Real-chart tracks (T4a, T4a x paraphrase): extraction vs learned vs cascade, test strict success."""
+    data = {}
+    for title, (pre, tag, stem, oracle, r) in TRACKS.items():
+        join = f"{pre}derender_join_vlmtable7b_{tag}"
+        cas = f"cascade__derender_join_vlmtable7b_{tag}_llmparse_vlmschema__learned_{stem}_s"  # hybrids: no prefix
+        keys = {"parsed": (r["parsed"], f"{join}_llmparse"), "vlm7": (r["7"], f"{join}_llmparse_vlmschema"),
+                "vlm32": (r["32"], f"{join}_llmparse_vlmschema"), "learned": (r["7"], f"{pre}learned_{stem}_s"),
+                "cas7": (r["7"], cas), "cas32": (r["32"], cas), "oracle": (r["7"], f"{pre}{oracle}")}
+        data[title] = {m: _strict(runs, run, key) for m, (run, key) in keys.items()}
+    fig, axes = plt.subplots(1, len(TRACKS), figsize=(11, 3.9), dpi=150, facecolor=SURFACE, sharey=True)
+    for ax, (title, d) in zip(axes, data.items()):
+        _style(ax)
+        ax.grid(axis="y", visible=False)
+        ax.grid(axis="x", color=GRID, linewidth=0.8)
+        for i, ((_, m), color) in enumerate(zip(TRACK_METHODS, SLOTS)):
+            v = d[m]
+            ax.barh(i, v["mean"], height=0.7, color=color, edgecolor=SURFACE, linewidth=1.5)
+            if v["n_seeds"] > 1:
+                ax.plot([v["min"], v["max"]], [i, i], color=INK, linewidth=1)
+            ax.annotate(f"{v['mean']:.2f}", (v["max"], i), xytext=(3, 0), textcoords="offset points", va="center",
+                        fontsize=7, color=INK2)
+        ax.axvline(d["oracle"]["mean"], color=INK, linestyle="--", linewidth=1)
+        ax.set_xlim(0, 1.12)
+        ax.set_title(title, fontsize=9, color=INK, loc="left")
+    axes[0].set_yticks(range(len(TRACK_METHODS)), [lab for lab, _ in TRACK_METHODS], fontsize=8)
+    axes[0].invert_yaxis()
+    fig.supxlabel("Strict composable success on test (440 questions; black line = seed min-max; dashed = oracle)",
+                  fontsize=9, color=INK)
+    fig.suptitle("Real OWID charts: a strong extraction reader closes the gap; a weak one needs the learned fallback",
+                 fontsize=10, color=INK, x=0.01, ha="left")
+    fig.tight_layout()
+    fig.savefig(out, facecolor=SURFACE)
+    plt.close(fig)
+    return data
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-root", required=True)
@@ -377,6 +447,9 @@ def main() -> None:
     if all((runs / n / "report.json").exists() for _, rd, _ in ANSWER_PANELS for ns in rd.values() for n in ns):
         d = answer_figure(runs, figs / "answer_level_test.png")
         (figs / "answer_level_test.json").write_text(json.dumps(d, indent=2))
+    if all((runs / run / "report.json").exists() for *_, r in TRACKS.values() for run in r.values()):
+        d = tracks_figure(runs, figs / "real_chart_tracks_test.png")
+        (figs / "real_chart_tracks_test.json").write_text(json.dumps(d, indent=2))
     print(f"wrote figures to {figs}")
 
 

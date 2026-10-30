@@ -606,6 +606,8 @@ rows).**
     This repeats the synthetic-track result (32B tables no better than 7B). A first pass was invalid: 32B writes
     OWID bar charts transposed under an empty "Year |" header, which `parse_deplot` read as empty (77 of 85) or
     wrong; fixed (single-year layout) and rerun, earlier runs kept as `*_INVALID_barparse`.
+  - **Figure: `reports/figures/real_chart_tracks_test.png`** (`scripts/make_figures.py`, numbers in the `.json`
+    beside it): the six selectors on the four real-chart test sets.
   - **T4a with paraphrased questions** (sg027, lanes T4P / T4PB / L4P; `*_t4a_para_*`, `llm32b_v2_t4apara_owidg_k20`).
     Real-chart conventions and reworded questions at once: the closest synthetic proxy for T4b. Phi-4 rewrote
     439 / 440 test questions (same paraphraser, prompt and judge as T1); pools come from the paraphrase.
