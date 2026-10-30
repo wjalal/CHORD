@@ -500,6 +500,22 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
 - **32B cascade as a real selector** (sg015, lane H32, `eval_t4a_owidg_vlm32cascade_k20`,
   `evalsets_t4a_owidgb_vlm32cascade_k40`): reproduces the rows (0.982 / 0.986). Answers: 0.559 (A) / 0.591 (B),
   below the 7B cascade (0.588 / 0.593 zero-shot, 0.645 at N = 2): higher strict success, not better answers.
+- **T4a × paraphrase** (sg027, `para_phi4_t4a`, `chartlake_lite_owidgrapher{,_bridge}_para`, `*_t4a_para_*`): learned
+  pair zero-shot 0.902 (A); VLM-schema join 0.591 / 0.891 (7B / 32B reader) on A, 0.605 / 0.911 on B; cascade
+  0.916 / 0.930 (A), 0.707 (7B, zero-shot) / 0.914 (32B) on B; frozen parsed join 0.332 / 0.314; 32B reranker A 0.723,
+  B 0.566 (3-chart 0.080). Few-shot on B: set N = 5 / 10 0.731 / 0.701 alone; cascade 0.860 / 0.842 (7B reader),
+  0.926 / 0.922 (32B reader; join alone 0.911).
+  `evalsets_t4a_para_vlm32cascade_k40` ran CPU-only (lane T4PB) so the 32B reranker could use the GPU (T4P was closed before writing any output).
+- **`parse_deplot` single-year layout** (sg027): rows "Peru | 74.9" under an empty "Year |" header (Qwen2.5-VL-32B on
+  OWID bar charts) take the one year the title names. 85 parses change, all in `vlmtable32b_owidg{,b}` (77 had been
+  empty); every 7B / DePlot parse is unchanged (20 runs checked). Test
+  `test_parse_deplot_reads_a_single_year_table_under_an_empty_year_header`.
+- **32B table reader on T4a** (sg027, `vlmtable32b_owidg{,b}`, `tableqa32{,cc}_*`): 0.05–0.08 worse answers than 7B
+  tables on every method (gold 0.607 vs 0.680 on B). Negative.
+- **`table-qa --change-charts`** (sg027, post hoc; `table_reader.CHANGE_CHART`): reads OWID "Change in" charts as an
+  index (value + 100). The frozen reader returned no answer on them (division by the 0 at the start year). T4a
+  answers (`tableqacc_*`): 32B cascade 0.673 / 0.705, 7B cascade 0.655 / 0.698 (N = 2), oracle set 0.705, gold
+  0.659 / 0.680. Test `test_change_charts_are_read_as_an_index_only_when_asked`.
 - **Answer accuracy** (sg015, lane HQ, `tableqa_evalsets_{t4a_owidgb,cascade_bridge,cascade_pubbridge}_*`): 7B cascade
   T4a B 0.645 (N = 2) / 0.593 (zero-shot) vs gold 0.680; clean bridges 0.613 / 0.633 vs gold 0.718 / 0.667.
 - **T4c (FRED) abandoned** (sg015). `chord/data/fred_graph.py`, configs and tests were written and the OECD CSVs

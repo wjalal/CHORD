@@ -371,7 +371,7 @@ def cmd_table_qa(args) -> int:
 
     return run_table_qa(dr, args.dataset, args.eval_dir, args.output_dir, args.owner,
                         methods=args.method, derender_rel=args.derender, ocr_rel=args.ocr,
-                        split=args.split)
+                        split=args.split, change_charts=args.change_charts)
 
 
 def cmd_train_pair(args) -> int:
@@ -791,6 +791,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--split", default="test")
     s.add_argument("--output-dir", required=True)
     s.add_argument("--owner", required=True)
+    s.add_argument("--change-charts", action="store_true",
+                   help="post hoc: read OWID \"Change in\" charts (percent change since the first year) as an index")
     s.set_defaults(fn=cmd_table_qa)
 
     s = sub.add_parser("encode-ocr-text", help="embed OCR transcripts with an encode run's text tower")

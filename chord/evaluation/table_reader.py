@@ -20,6 +20,10 @@ ROLE_WORDS = [("female", re.compile(r"\b(female|women|woman)\b")),
               ("male", re.compile(r"\b(male|men|man)\b"))]
 UNIT_RULES = [(re.compile(r"\bmonths\b"), 1 / 12), (re.compile(r"\bfraction\b"), 100.0),
               (re.compile(r"per 1,?000 people"), 100.0)]
+# OWID's relative charts ("Change in ...") plot the percent change since the first year shown (0 there); + 100 turns
+# them into an index with that base, from which relative change is read like any level series. Post hoc (sg027):
+# found on T4a test answers, opt-in so that the frozen reader stays the default.
+CHANGE_CHART = re.compile(r"\bchange in\b")
 
 
 def chart_role(text: str) -> str | None:
@@ -58,8 +62,9 @@ def _mentioned(question: str, labels) -> list[str]:
     return [lab for lab in labels if lab and lab.lower() in t]
 
 
-def answer(question: str, derendered: list[str], ocr: list[str]) -> dict:
-    """``derendered``/``ocr``: transcripts of the selected charts, in selection order."""
+def answer(question: str, derendered: list[str], ocr: list[str], change_charts: bool = False) -> dict:
+    """``derendered``/``ocr``: transcripts of the selected charts, in selection order. ``change_charts``: read
+    OWID "Change in" charts as an index (see :data:`CHANGE_CHART`)."""
     prog = parse_question(question)
     values = {"female": {}, "male": {}}
     roles = []
@@ -70,8 +75,9 @@ def answer(question: str, derendered: list[str], ocr: list[str]) -> dict:
         if role is None:
             continue
         f = unit_factor(ot)
+        shift = 100.0 if change_charts and CHANGE_CHART.search((ot + " " + table["title"]).lower()) else 0.0
         for label, ys in table["series"].items():
-            values[role].setdefault(label.lower(), {}).update({y: v * f for y, v in ys.items()})
+            values[role].setdefault(label.lower(), {}).update({y: v * f + shift for y, v in ys.items()})
     out = {"program": prog, "roles": roles, "answer": ""}
     va, vb = values[prog["a"]], values[prog["b"]]
     labels = sorted(set(va) & set(vb))

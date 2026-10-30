@@ -1,4 +1,4 @@
-# Plan for the next node (updated 2026-10-28 on sg015, job 66828835, account sachinde; previously sg033 / sislam76)
+# Plan for the next node (updated 2026-10-30 on sg027, job 66931248, account mdalwai; previously sg015 / sachinde)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
 to "Round 8". This file covers only what to do next, in order. The status of every item is in the tables below.
@@ -20,7 +20,7 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
    active window's index and fails). Run `squeue -j $SLURM_JOB_ID -o %L` first, and don't start a job that can't
    finish before the allocation ends.
 3. **Sanity checks.**
-   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 174 passed, 2 skipped (sg015, 2026-10-28).
+   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 182 passed, 2 skipped (sg027, 2026-10-30).
    - Run `nvidia-smi`, and check the job's memory limit: `sacct -j $SLURM_JOB_ID --format=ReqMem`. sg008 had
      80 GB, far below the node's 503 GB (see Gotchas).
 4. **Bookkeeping.** `ledger/allocations.jsonl` is absent from this repo copy, so no window's hours have been
@@ -310,10 +310,16 @@ Next, in order:
        join works; the cascade keeps 0.922.
      - Under paraphrase (T1) the 7B cascade trails the parsed join + learned by 0.04–0.07.
      - The 32B reader is worse than 7B on our renderer and under paraphrase (index axes); its gain is OWID-specific.
-     - At the answer level the 32B cascade does *not* win on T4a (0.559 / 0.591 vs the 7B cascade's 0.588 / 0.645
-       at N = 2). Report both strict success and answers before deciding the framing.
+     - At the answer level the 32B cascade does *not* win on T4a with the frozen reader (0.559 / 0.591 vs the 7B
+       cascade's 0.588 / 0.645 at N = 2), but that is a reader artifact (sg027): the frozen reader cannot read
+       OWID "Change in" charts. With the post-hoc `--change-charts` reading the 32B cascade answers 0.673 / 0.705,
+       level with the oracle set.
      - A second real publisher (FRED, T4c) was built but abandoned: robots.txt disallows the chart-image endpoint.
        Any new real-chart source must allow automated image access (check robots.txt and terms first).
+     - **T4a × paraphrase (sg027), the closest proxy for T4b:** learned pair 0.902 vs frozen parsed join 0.332
+       (Stage A), so the pre-registered rule is met on the proxy. But the 32B-schema join recovers (0.891 A,
+       0.911 B) and zero-shot set models collapse on B (0.22–0.27). Learned compatibility helps on pairs and with
+       a weak extraction reader; set assembly on real charts still needs labels.
    - **Decision needed (user / team):** what T4b must show. The method claim now needs learned compatibility to beat
      the 32B-schema cascade on charts in the wild, where conventions may be unlike OWID's. Otherwise the paper is
      the benchmark-and-analysis one, with the cascade as its strong baseline.

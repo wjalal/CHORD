@@ -182,6 +182,12 @@ def parse_deplot(text: str) -> dict:
     series: dict[str, dict[int, float]] = {}
     if not rows:
         return {"title": title, "series": series}
+    title_years = {int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", title)}
+    if len(title_years) == 1 and all(len(r) == 2 and _year(r[0]) is None and _number(r[1]) is not None for r in rows):
+        # single-year layout ("Peru | 74.9" rows under an empty "Year |" header, as Qwen2.5-VL-32B writes a bar
+        # chart of one year): the year is the one the title names
+        y = title_years.pop()
+        return {"title": title, "series": {r[0]: {y: _number(r[1])} for r in rows}}
     header, body = rows[0], rows[1:]
     header_years = [_year(c) for c in header[1:]]
     if header_years and all(y is not None for y in header_years):

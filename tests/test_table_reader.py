@@ -74,3 +74,21 @@ def test_vlm_table_variants_get_their_own_cache_key_and_base_keeps_its_own():
     assert cache_key(base) == cache_key(legacy)  # existing vlm_table caches stay valid
     keys = {cache_key(make(v, s)) for v in ("base", "precise") for s in (1.0, 2.0)}
     assert len(keys) == 4
+
+
+def test_change_charts_are_read_as_an_index_only_when_asked():
+    q = "Did the female or the male rate in Spain grow by a larger percentage between 2016 and 2020?"
+    fem_change = "| TITLE | Change in female rate |\n| Year | Spain |\n| 2016 | 0.0 |\n| 2020 | 10.0 |"  # +10%
+    male_level = "| TITLE | Male rate |\n| Year | Spain |\n| 2016 | 50.0 |\n| 2020 | 52.5 |"  # +5%
+    ocr = ["Change in female rate", "Male rate"]
+    assert answer(q, [fem_change, male_level], ocr)["answer"] == ""  # frozen reader: division by the 0 at the start
+    assert answer(q, [fem_change, male_level], ocr, change_charts=True)["answer"] == "female"
+    male_more = male_level.replace("52.5", "60.0")  # +20%
+    assert answer(q, [fem_change, male_more], ocr, change_charts=True)["answer"] == "male"
+
+
+def test_parse_deplot_reads_a_single_year_table_under_an_empty_year_header():
+    t = parse_deplot("TITLE | Share of female workers in informal employment 2020\nYear | \nPalestine | 35\nSlovakia | 2.5")
+    assert t["series"] == {"Palestine": {2020: 35.0}, "Slovakia": {2020: 2.5}}
+    two_years = parse_deplot("TITLE | Female rate 2016 to 2020\nYear | \nPeru | 7\nChad | 3")  # year ambiguous
+    assert 2016 not in two_years["series"].get("Peru", {}) and 2020 not in two_years["series"].get("Peru", {})

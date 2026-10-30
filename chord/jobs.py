@@ -774,8 +774,9 @@ def run_llm_select(data_root: DataRoot, dataset_rel: str, ocr_rel: str, out_rel:
 
 def run_table_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: str, owner: str, *,
                  methods: list[str], derender_rel: str, ocr_rel: str, split: str = "test",
-                 seed: int = 42) -> int:
-    """Derender-then-execute reader over each method's selections (CPU; transcripts cached)."""
+                 seed: int = 42, change_charts: bool = False) -> int:
+    """Derender-then-execute reader over each method's selections (CPU; transcripts cached).
+    ``change_charts``: the post-hoc reading of OWID "Change in" charts (``table_reader.CHANGE_CHART``)."""
     from chord.evaluation.reader import grade
     from chord.evaluation.table_reader import answer
     from chord.evaluation.uncertainty import group_bootstrap, paired_group_bootstrap
@@ -799,13 +800,13 @@ def run_table_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: 
     sels["gold_evidence"] = {q.question_id: q.gold_chart_ids for q in qs}
     create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "eval": eval_rel, "split": split,
                                            "methods": list(sels), "derender": derender_rel,
-                                           "ocr": ocr_rel}, ds.dataset_hash)
+                                           "ocr": ocr_rel, "change_charts": change_charts}, ds.dataset_hash)
     results = {}
     for method, sel in sels.items():
         rows = []
         for q in qs:
             ids = sel.get(q.question_id, [])
-            res = answer(q.question, [tables[c] for c in ids], [texts[c] for c in ids])
+            res = answer(q.question, [tables[c] for c in ids], [texts[c] for c in ids], change_charts=change_charts)
             g = grade(res["answer"], q, labels) if res["answer"] else {
                 "raw": "", "parsed": None, "correct": False, "correct_lenient": False}
             rows.append({"question_id": q.question_id, "method": method, "answer_type": q.answer_type,

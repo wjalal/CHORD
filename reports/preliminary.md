@@ -581,6 +581,58 @@ rows).**
 
     Its higher strict success (0.986 vs 0.864 on B) picks composable sets that the 7B table reader answers less
     often. The best answer pipeline on T4a is the 7B cascade, where the learned model decides more questions.
+  - **That reversal is a reader artifact** (sg027). On 35 T4a-B questions both cascades pick valid but different
+    sets: the 7B cascade's answer 32, the 32B cascade's 5. 30 of the 32B picks are OWID "Change in" charts for
+    `relative_change_compare` questions. They are valid evidence (they plot exactly the relative change), but the
+    frozen reader computes (end − start) / start on a series that is 0 at the start, so it returns nothing.
+    Reading such charts as an index (value + 100; `table-qa --change-charts`, *post hoc*, found on these test
+    answers) gives:
+
+    | T4a answers, frozen → change-chart reader (7B tables) | Stage A | Stage B |
+    |---|---|---|
+    | 32B-reader cascade (any learned model) | 0.559 → **0.673** | 0.592 → **0.705** |
+    | 7B-reader cascade, zero-shot / N = 2 | 0.588 → 0.655 | 0.593 → 0.634 / 0.645 → 0.698 |
+    | VLM join alone, 32B reader | 0.552 → 0.650 | 0.600 → 0.695 |
+    | Learned alone (zero-shot pair / N = 2 set) | 0.556 → 0.611 | 0.295 → 0.373 |
+    | Oracle (compatibility / set) | 0.525 → 0.668 | 0.557 → 0.705 |
+    | Gold evidence | 0.659 | 0.680 |
+
+    With it, answers follow selection: the 32B cascade matches the oracle set and exceeds the gold evidence on B
+    (the gold sets are level charts, from which relative change takes two reads instead of one).
+  - **A 32B table reader does not close the answer gap** (sg027, lane R32 / R32b, `vlmtable32b_owidg{,b}`,
+    `tableqa32{,cc}_*`; same selections, only the answer reader's tables change). It is 0.05–0.08 worse on every
+    method: Stage B cascade 0.637 vs 0.705 (32B schema, change-chart reading), gold evidence 0.607 vs 0.680. Its
+    cells are less accurate (OWID line charts: 84% within 5% of the true value, 7B 90%; our renderer 77% vs 78%).
+    This repeats the synthetic-track result (32B tables no better than 7B). A first pass was invalid: 32B writes
+    OWID bar charts transposed under an empty "Year |" header, which `parse_deplot` read as empty (77 of 85) or
+    wrong; fixed (single-year layout) and rerun, earlier runs kept as `*_INVALID_barparse`.
+  - **T4a with paraphrased questions** (sg027, lanes T4P / T4PB / L4P; `*_t4a_para_*`, `llm32b_v2_t4apara_owidg_k20`).
+    Real-chart conventions and reworded questions at once: the closest synthetic proxy for T4b. Phi-4 rewrote
+    439 / 440 test questions (same paraphraser, prompt and judge as T1); pools come from the paraphrase.
+
+    | Strict success (3 learned seeds) | Stage A, 7B reader | Stage A, 32B reader | Stage B, 7B reader | Stage B, 32B reader |
+    |---|---:|---:|---:|---:|
+    | Oracle | 0.932 | 0.932 | 0.955 | 0.955 |
+    | Learned alone, zero-shot (pair / image-only set / pool-negative set) | **0.902** | **0.902** | 0.219 / 0.266 | 0.219 / 0.266 |
+    | Learned alone, N = 2 | 0.892 | 0.892 | 0.379 | 0.379 |
+    | VLM-schema join | 0.591 | 0.891 | 0.605 | **0.911** |
+    | Cascade, zero-shot learned | 0.916 | **0.930** | 0.646 / 0.707 | 0.914 / 0.914 |
+    | Cascade, N = 2 | 0.915 | 0.929 | 0.816 | 0.910 |
+    | Join + 7B question parse (frozen reference) | 0.332 | 0.332 | 0.314 | 0.314 |
+    | Rule join | 0.111 | 0.111 | 0.120 | 0.120 |
+    | 32B listwise reranker (76 / 75 of 440 fallback replies) | 0.723 | | 0.566 (2-chart 0.734, 3-chart 0.080) | |
+    | Top-2 | 0.064 | | 0.075 | |
+
+    - Against the frozen parsed join, the learned pair (0.90 vs 0.33) and every cascade win by far more than the CI
+      on both stages: the pre-registered rule is met here, on a proxy.
+    - Against the strongest zero-label extraction (32B schema reader), learned compatibility only ties on Stage A
+      (0.902 vs 0.891; cascade 0.930) and loses on Stage B, where zero-shot set models collapse (0.22–0.27) and the
+      32B join alone gets 0.911.
+    - With the 7B reader the learned component carries the cascade (A 0.591 → 0.916, B 0.605 → 0.816 with N = 2).
+    - **More labels don't close Stage B** (lane T4PF, `evalsets_t4a_para_vlmcascade_fewshot_k40`): the pool-negative
+      set model alone reaches 0.731 with N = 5 and 0.701 with all 10 lineages (seed range 0.52–0.83); the 7B
+      cascade 0.860 / 0.842, still below the 32B join alone (0.911). With the 32B reader the cascade reaches
+      0.926 (N = 5) / 0.922 (N = 10), +0.015 over that join alone.
   - **Consequence for the method claim:** on T4a the learned component adds at most 0.03 over a zero-shot
     extraction pipeline with a 32B schema reader. Under the pre-registered rule the hybrids still beat the
     *frozen parsed* join (0.373 / 0.327), but a reviewer will compare against this 32B pipeline, and learned
