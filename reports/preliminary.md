@@ -633,6 +633,19 @@ rows).**
       set model alone reaches 0.731 with N = 5 and 0.701 with all 10 lineages (seed range 0.52–0.83); the 7B
       cascade 0.860 / 0.842, still below the 32B join alone (0.911). With the 32B reader the cascade reaches
       0.926 (N = 5) / 0.922 (N = 10), +0.015 over that join alone.
+  - **A learned facet reader is feasible** (sg027, `scripts/facet_probe.py`; main.tex's virtual schema F(c), first
+    probe). Linear heads on the frozen so400m image embedding, trained on synthetic provenance labels only:
+
+    | Facet recall | Synthetic test (WDI v1, 162 charts) | Real, zero-shot (T4a OWID, 275 charts) |
+    |---|---|---|
+    | Transform = relative (index / change), image only | **18 / 18** (12 false positives) | 9 / 38 |
+    | Same, image + OCR-text embedding | **18 / 18** (5 false positives) | 25 / 38 (34 false positives) |
+    | Transform = log, image only | 17 / 18 (18 false positives) | 38 / 38 (75 false positives) |
+    | Role (female / male / total), image only | 0.988 accuracy | **275 / 275** |
+
+    In-domain it reads exactly the facet both VLM schema readers miss (index axes: 7B 33 / 120, 32B 22 / 120).
+    Role transfers zero-shot to a new publisher; the transform facet does not (OWID's "Change in" convention) and
+    is the case for few-shot facet adaptation. Accuracy is from linear probes; no facet head is trained end to end.
   - **Consequence for the method claim:** on T4a the learned component adds at most 0.03 over a zero-shot
     extraction pipeline with a 32B schema reader. Under the pre-registered rule the hybrids still beat the
     *frozen parsed* join (0.373 / 0.327), but a reviewer will compare against this 32B pipeline, and learned

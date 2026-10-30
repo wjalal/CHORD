@@ -71,6 +71,35 @@ What limits the system now:
   v1, n = 53) is as large as most depth effects.
 - **Answers are reader-bound.** Learned ≈ oracle; both trail gold by about 0.10–0.13. Selection can't fix this.
 
+## Roadmap beyond the course (sg027, from main.tex and the evidence so far)
+
+User direction (2026-10-30): do the course packaging, *and* keep the project moving past the course plan toward
+main.tex. What main.tex proposes, what exists, and what the evidence says to build next:
+
+| main.tex component | Status | Evidence so far |
+|---|---|---|
+| Virtual schema F(c): 5 facet slots, facet loss from provenance | **Not built.** Linear probe only (`scripts/facet_probe.py`) | Probe reads index axes in-domain (18 / 18, where VLM readers get ≤ 35 / 120); role transfers zero-shot to OWID (275 / 275); transform does not (9–25 / 38) |
+| Typed compatibility heads s_ω (compare, ratio, trend, part-of-whole, bridge) | Untyped pair and set models | Pair model is robust on real + paraphrased charts (0.90); set models collapse zero-shot on real charts |
+| Query-conditioned alignment requirements | Question parse (7B) for the join only | The parser fixes T1 for the join |
+| Late-interaction retrieval (ColPali / ColQwen) | Not built | BM25+OCR pools lose 29% of valid pairs under paraphrase (WDI T1 pool ceiling 0.714) |
+| Composable Recall@k, Alignment-F1 | Strict composable success only; `predicted_alignment` field exists, always None | — |
+| Stage C (GRPO with a frozen reader) | Not built (stretch) | Answers are reader-bound; table-qa exists as a reward |
+| Scale (100k–500k charts), Plotly / Vega-Lite renderers | ~1k charts per dataset, one renderer | Renderer conventions (index axes) drive the extraction failures |
+| Real-harvested track (1–2k human questions) | T4a (automatic GT) only; T4b unstarted | The decisive test of the claim |
+
+Ordered next steps (GPU nodes):
+
+1. **Facet heads as a method component.** Train facet slots (transform, role, time span, entity set, measure) on
+   the synthetic provenance with a facet loss, jointly with the pair objective. Use them (a) as the extraction stage
+   of the cascade in place of the VLM schema reader and (b) as auxiliary features of the pair / set models. Then
+   few-shot facet adaptation on T4a train lineages (N = 2 / 5 / 10), since the transform facet does not transfer
+   zero-shot. This is the method main.tex proposes, and the probe says it targets exactly the VLM readers' failure.
+2. **A second renderer** (Plotly or Vega-Lite) with different index / relative / log conventions. It gives a
+   renderer-holdout track with exact ground truth and no scraping (FRED was abandoned over robots.txt).
+3. **Composable Recall@k and Alignment-F1.** Once facet heads exist, `predicted_alignment` can be filled.
+4. **ColQwen2 late-interaction retrieval** as the independent visual retriever (and to lift the T1 pool ceiling).
+5. **T4b** (team annotation), with the cascade pre-registered; then Stage C if time allows.
+
 ## 1. Course deliverable (due late November): packaging, not new experiments
 
 The preliminary deliverable in `PROMPT.md` §1 is met scientifically. What is missing is the Phase 4 packaging and
