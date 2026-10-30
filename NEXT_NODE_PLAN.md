@@ -94,6 +94,8 @@ Ordered next steps (GPU nodes):
    of the cascade in place of the VLM schema reader and (b) as auxiliary features of the pair / set models. Then
    few-shot facet adaptation on T4a train lineages (N = 2 / 5 / 10), since the transform facet does not transfer
    zero-shot. This is the method main.tex proposes, and the probe says it targets exactly the VLM readers' failure.
+   Probe evidence (sg027): 2 labelled OWID lineages take the relative facet from 9 / 38 to 38 / 38 (2 false
+   positives); the log facet needs a better signal on OWID (75 false positives).
 2. **A second renderer** (Plotly or Vega-Lite) with different index / relative / log conventions. It gives a
    renderer-holdout track with exact ground truth and no scraping (FRED was abandoned over robots.txt).
 3. **Composable Recall@k and Alignment-F1.** Once facet heads exist, `predicted_alignment` can be filled.

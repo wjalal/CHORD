@@ -38,12 +38,15 @@ def main() -> int:
     ap.add_argument("--dataset", default="data/datasets/chartlake_lite_owidgrapher")
     ap.add_argument("--index", default="runs/encode_so400m_owidg")
     ap.add_argument("--holdout-prefix", default="owidg_")
+    ap.add_argument("--keep-holdout", type=int, nargs="+", default=[0],
+                    help="few-shot: also train on the charts of N held-out-source train lineages (a fixed hash order)")
     args = ap.parse_args()
 
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import normalize
 
     from chord.data.build import load_dataset
+    from chord.hashing import stable_hash
     from chord.storage import DataRoot
 
     dr = DataRoot(Path(args.data_root))
@@ -60,15 +63,19 @@ def main() -> int:
         "test, synthetic": [p for p in charts if p.split == "test" and not p.lineage_group.startswith(args.holdout_prefix)],
         "test, held-out real": [p for p in charts if p.split == "test" and p.lineage_group.startswith(args.holdout_prefix)],
     }
-    tr = groups["train (synthetic, zero-shot)"]
     print({k: len(v) for k, v in groups.items()})
+    held_train = sorted({p.lineage_group for p in charts if p.split == "train"
+                         and p.lineage_group.startswith(args.holdout_prefix)},
+                        key=lambda g: stable_hash(["keep_lineages", g]))  # the order --keep-lineages uses
     feats = {"image": img} | ({"image + OCR text": np.hstack([img, ocr])} if ocr is not None else {})
-    for fname, X in feats.items():
+    for n_keep, (fname, X) in [(n, f) for n in args.keep_holdout for f in feats.items()]:
+        keep = set(held_train[:n_keep])
+        tr = groups["train (synthetic, zero-shot)"] + [p for p in charts if p.split == "train" and p.lineage_group in keep]
         for facet in ("transform", "role"):
             y_tr = [_facets(p)[facet] for p in tr]
             clf = LogisticRegression(max_iter=2000, C=1.0, class_weight="balanced")
             clf.fit(X[[row[p.chart_id] for p in tr]], y_tr)
-            print(f"\n## {fname} -> {facet} (train classes {dict(Counter(y_tr))})")
+            print(f"\n## {fname} -> {facet}, {n_keep} held-out-source train lineages (train classes {dict(Counter(y_tr))})")
             for gname in ("test, synthetic", "test, held-out real"):
                 g = groups[gname]
                 if not g:

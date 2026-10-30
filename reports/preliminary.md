@@ -646,8 +646,11 @@ rows).**
     | Role (female / male / total), image only | 0.988 accuracy | **275 / 275** |
 
     In-domain it reads exactly the facet both VLM schema readers miss (index axes: 7B 33 / 120, 32B 22 / 120).
-    Role transfers zero-shot to a new publisher; the transform facet does not (OWID's "Change in" convention) and
-    is the case for few-shot facet adaptation. Accuracy is from linear probes; no facet head is trained end to end.
+    Role transfers zero-shot to a new publisher; the transform facet does not (OWID's "Change in" convention).
+    **Two labelled OWID lineages fix it** (`--keep-holdout`, the same lineage order as `--keep-lineages`):
+    relative recall 9 → 38 / 38 with 2 false positives (image only; 6 at N = 5, 3 at N = 10). The log head stays
+    poor on OWID (75 level charts called log at every N). Accuracy is from linear probes; no facet head is trained
+    end to end.
   - **Consequence for the method claim:** on T4a the learned component adds at most 0.03 over a zero-shot
     extraction pipeline with a 32B schema reader. Under the pre-registered rule the hybrids still beat the
     *frozen parsed* join (0.373 / 0.327), but a reviewer will compare against this 32B pipeline, and learned
