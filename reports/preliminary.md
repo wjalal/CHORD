@@ -651,6 +651,101 @@ rows).**
     relative recall 9 → 38 / 38 with 2 false positives (image only; 6 at N = 5, 3 at N = 10). The log head stays
     poor on OWID (75 level charts called log at every N). Accuracy is from linear probes; no facet head is trained
     end to end.
+  - **The facet head as the cascade's extraction stage** (sg020, `scripts/facet_schema.py`, runs
+    `facetschema7b_{bridge,pubbridge}`, `evalsets_facetschema_*`): the 7B VLM schema with only its relative /
+    level answer replaced by the linear facet head (trained on each dataset's own train charts, so in-domain):
+
+    | Clean bridge | VLM-schema join | VLM join + learned fallback | Cascade | Rule join | Oracle |
+    |---|---|---|---|---:|---:|
+    | v1 (k = 50) | 0.718 → **0.796** | 0.718 → **0.942** | 0.922 → **0.942** | 0.922 | 0.942 |
+    | OWID (k = 40) | 0.812 → **0.872** | 0.816 → **0.875** | 0.922 → 0.923 | 0.894 | 0.931 |
+
+    The learned facet fixes the VLM join's index-axis failure enough for the cascade to reach the oracle on v1; the
+    VLM join itself stays below the rule join, so the relative facet is not its only error.
+  - **Fine-tuning the encoder destroys transfer; the facet loss makes it worse** (sg020, lane FT,
+    `ft{,f}_so400m_owidg_*`, `eval_t4a_owidg_facetft_k20`; Stage A fine-tuning of the last 4 SigLIP layers with
+    the pair head, no OWID lineage in training unless stated):
+
+    | T4a Stage A, test (3 seeds) | Strict success | OWID relative / log recall of the facet head |
+    |---|---:|---|
+    | Frozen so400m, zero-shot pair | **0.925** (0.880–0.955) | — |
+    | Fine-tuned, pair loss | 0.429 (0.377–0.475) | — |
+    | Fine-tuned, pair + facet loss | 0.200 (0.175–0.239) | 0 / 38, 0 / 38 (every seed) |
+    | Fine-tuned, pair + facet loss, N = 2 OWID lineages | 0.766 (0.668–0.845) | 27–38 / 38, 0–7 / 38 |
+
+    So main.tex's Stage A should keep the encoder frozen: only the frozen embedding transfers to a new renderer.
+    The trained facet head used as the cascade's extraction stage (lane FTB) drags the VLM-schema join from 0.784
+    to 0.405 on T4a A.
+  - **The linear facet head on T4a** (lane FP, `facetprobe_owidg{,b}_k{0,2}`, `eval*_t4a_*_facetprobe_*`): zero-shot
+    it *hurts* the VLM-schema join (A 0.784 → 0.425, B 0.798 → 0.441: it misses OWID's "Change in" charts, which
+    the VLM reads); with 2 OWID lineages it only matches the VLM (0.773 / 0.798; cascade 0.961 / 0.863).
+  - **The two signals are complementary by renderer**, so relative = VLM *or* facet head (untuned,
+    `facet_schema.py --combine or`, lane FO): on T4a it equals the VLM alone (A 0.784, B 0.798; cascade 0.961 /
+    0.863), i.e. the zero-shot facet head adds no false relative readings on OWID. On the clean bridges (facet
+    head trained on our renderer's train charts) it takes the best of both:
+
+    | Strict success, test | VLM join: 7B VLM → OR | Cascade: 7B VLM → OR | Rule join | Oracle |
+    |---|---|---|---:|---:|
+    | Clean v1 bridge | 0.718 → **0.796** | 0.922 → **0.942** | 0.922 | 0.942 |
+    | Clean OWID bridge | 0.812 → **0.927** | 0.922 → **0.931** | 0.894 | 0.931 |
+    | T4a A (facet head zero-shot) | 0.784 → 0.784 | 0.961 → 0.961 | 0.632 | 0.982 |
+    | T4a B (facet head zero-shot) | 0.798 → 0.798 | 0.864 → 0.863 | 0.641 | 1.000 |
+
+    The cascade reaches the oracle on both clean bridges, and on the OWID bridge the VLM-schema join alone now beats
+    the rule join. **This is the first form of main.tex's learned virtual schema that helps without hurting**: a
+    provenance-trained facet head on the frozen embedding supplies the convention the frozen VLM misses, and the VLM
+    covers conventions the facet head has not seen. The OR rule is untuned but was chosen after seeing the sg020
+    replace-mode results (lanes FS / FP), so it is a candidate for pre-registration, not a pre-registered result.
+  - **A LoRA-trained VLM schema reader is better still** (sg020, lane SL, `scripts/schema_lora.py`,
+    `lora_schema7b_owidg_zs`, seed 42; seeds 43 / 44 running). LoRA (rank 16, attention projections) on Qwen2.5-VL-7B,
+    trained 7 min on the T4a dataset's 612 synthetic train charts (no OWID lineage) to give the frozen prompt's
+    answer with the y-axis line from provenance. Applied to every chart; only its y-axis answer replaces the VLM's.
+
+    | Strict success, test | VLM join: 7B VLM → LoRA | Cascade (LoRA) | Rule join | Oracle | Relative read (7B VLM → LoRA) |
+    |---|---|---:|---:|---:|---|
+    | Clean v1 bridge | 0.718 → **0.942** | 0.942 | 0.922 | 0.942 | 35 / 120 → **120 / 120**, 0 false |
+    | Clean OWID bridge | 0.812 → **0.927** | 0.931 | 0.894 | 0.931 | 80 / 185 → **185 / 185**, 0 false |
+    | T4a A (zero-shot) | 0.784 → 0.784 | 0.961 | 0.632 | 0.982 | 48 / 48 → 48 / 48 (+29 → +80 false) |
+    | T4a B (zero-shot) | 0.798 → 0.798 | 0.863 | 0.641 | 1.000 | 48 / 48 → 48 / 48 (+31 → +80 false) |
+
+    One learned extraction stage, trained only on synthetic provenance, now matches or beats the hand-written rule
+    join on our renderer (the join alone reaches the oracle on the v1 bridge) and keeps the frozen VLM's reading of
+    OWID's convention. Its extra false relative readings on OWID do not change any T4a selection. Seed 43
+    (`lora_schema7b_owidg_zs_s43`) gives identical strict success on all four sets; seed 44 was rerun after a race
+    between two lanes wrote the same seed (first attempt kept as `*_INVALID_race`) and matches on T4a A (0.784 /
+    0.961), T4a B (VLM join 0.798) and the clean v1 bridge (0.942); its clean OWID bridge run was cut off at the end of
+    sg020.
+  - **32B reader + LoRA y-axis answer** (lane L32, `lora32schema_*`: the 32B reader's group / measure / years, the
+    seed-42 LoRA reader's y-axis; no new model run): VLM join / cascade T4a A 0.927 / **0.982** (oracle 0.982), T4a B
+    0.957 / **0.986** (oracle 1.000), clean v1 bridge **0.942 / 0.942** (oracle 0.942); clean OWID bridge was still
+    running at the end of sg020. This is the best extraction stage on both renderers so far.
+  - **The facet OR signal under paraphrase** (lane FOX; 7B reader, facet head as in lane FO): cascade T1 OWID bridge
+    **0.925** (= pool ceiling; parsed join + learned 0.913, 7B cascade 0.844), T1 v1 bridge 0.694 (ceiling 0.733;
+    parsed join + learned 0.728, 7B cascade 0.665), T4a × paraphrase A 0.916 / B 0.714 (7B cascade 0.916 / 0.707).
+  - **The same recipe fixes the table reader** (sg020, lane TL, `scripts/table_lora.py`, `lora_table7b_owidg_zs`):
+    LoRA on Qwen2.5-VL-7B with the frozen table prompt, trained 12 min on 611 synthetic train charts (no OWID lineage)
+    to give the displayed provenance values under the base reply's own title and legend header.
+
+    | Cells within 5% of the true value | 7B table reader | LoRA table reader |
+    |---|---:|---:|
+    | Our renderer (clean v1 bridge / OWID bridge / T4a train charts) | 0.798 / 0.798 / 0.775 | **0.921 / 0.908 / 0.905** |
+    | OWID charts (T4a B, zero-shot) | **0.837** | 0.802 |
+
+    | Answers correct, same selections, 7B → LoRA tables | Clean v1 bridge | Clean OWID bridge | T4a A | T4a B |
+    |---|---|---|---|---|
+    | Gold evidence | 0.718 → **0.752** | 0.667 → **0.745** | 0.659 → 0.693 | 0.680 → 0.698 |
+    | Cascade (7B schema; zero-shot learned on T4a) | 0.613 → **0.730** | 0.633 → **0.686** | 0.588 → 0.578 | 0.593 → 0.594 |
+    | Rule join + learned fallback | 0.621 → **0.748** | 0.621 → 0.672 | 0.578 → 0.585 | 0.575 → 0.594 (N = 2) |
+    | Oracle set | 0.602 → 0.728 | 0.603 → 0.648 | — | 0.557 → 0.575 |
+
+    With the change-chart reading, the best T4a B cascades stay at 0.705 (32B schema) / 0.705 (7B, N = 2). This is the
+    largest answer gain in the project: the "readability" upper bound of about +0.02 measured on sg016 assumed frozen
+    readers. Provenance-trained reading of our renderer lifts answers by 0.05–0.13; on OWID charts zero-shot it is
+    roughly neutral (cells slightly worse, answers slightly better). Seed 43 (`lora_table7b_owidg_zs_s43`,
+    `tableqalora43_*`) replicates it: clean-bridge cascade 0.730 / 0.678, gold evidence 0.782 / 0.763; T4a gold
+    0.680 / 0.700. **Three seeds (42 / 43 / 44), mean ± std:** clean-bridge cascade 0.613 → **0.727 ± 0.006** and
+    0.633 → **0.682 ± 0.004**, gold evidence 0.718 → 0.764 ± 0.016 and 0.667 → 0.747 ± 0.015; T4a gold 0.659 →
+    0.694 ± 0.015 (A) and 0.680 → 0.699 ± 0.001 (B), T4a B cascade (N = 2) 0.645 → 0.663 ± 0.020.
   - **Consequence for the method claim:** on T4a the learned component adds at most 0.03 over a zero-shot
     extraction pipeline with a 32B schema reader. Under the pre-registered rule the hybrids still beat the
     *frozen parsed* join (0.373 / 0.327), but a reviewer will compare against this 32B pipeline, and learned

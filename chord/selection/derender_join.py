@@ -245,7 +245,10 @@ class DerenderJoinScorer:
         if schema_rel:
             from chord.retrieval.derender import parse_schema
 
-            if parse_rel and m.get("measures_from") != schema_rel:
+            # a derived schema run (scripts/facet_schema.py) keeps its source's measure names, so the source's
+            # question parse still applies to it
+            derived = read_json(data_root.path(schema_rel) / "ocr_manifest.json").get("derived_from")
+            if parse_rel and m.get("measures_from") not in (schema_rel, derived):
                 raise ValueError(f"{parse_rel} linked questions to {m.get('measures_from')!r}, not {schema_rel}")
             vlm = {c: parse_schema(t) for c, t in load_ocr(data_root, schema_rel, corpus).items()}
             name += "_vlmschema"

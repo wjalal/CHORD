@@ -284,7 +284,8 @@ def cmd_finetune_pair(args) -> int:
     from chord.jobs import run_finetune_pair
 
     cfg = FinetuneConfig(n_layers=args.n_layers, max_epochs=args.max_epochs, seed=args.seed,
-                         lr_encoder=args.lr_encoder)
+                         lr_encoder=args.lr_encoder, facet_weight=args.facet_weight,
+                         exclude_lineage_prefix=args.exclude_lineage_prefix or "", keep_lineages=args.keep_lineages)
     return run_finetune_pair(dr, args.dataset, args.index, args.output_dir, args.owner, cfg)
 
 
@@ -639,6 +640,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--max-epochs", type=int, default=4)
     s.add_argument("--lr-encoder", type=float, default=1e-5)
     s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--facet-weight", type=float, default=0.0,
+                   help="main.tex L_facet: > 0 adds provenance-supervised facet heads (transform, role); writes facets.json")
+    s.add_argument("--exclude-lineage-prefix", default=None, help="drop these train lineages (pair and facet labels)")
+    s.add_argument("--keep-lineages", type=int, default=0, help="few-shot: keep N of the excluded lineages")
     s.set_defaults(fn=cmd_finetune_pair)
 
     s = sub.add_parser("train-set", help="Stage B set-validity model (oracle-labelled subsets)")

@@ -1,4 +1,4 @@
-# Plan for the next node (updated 2026-10-30 on sg027, job 66931248, account mdalwai; previously sg015 / sachinde)
+# Plan for the next node (updated 2026-10-30 on sg020, job 66964298, account wjalal; previously sg027 / mdalwai)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
 to "Round 8". This file covers only what to do next, in order. The status of every item is in the tables below.
@@ -20,7 +20,7 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
    active window's index and fails). Run `squeue -j $SLURM_JOB_ID -o %L` first, and don't start a job that can't
    finish before the allocation ends.
 3. **Sanity checks.**
-   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 182 passed, 2 skipped (sg027, 2026-10-30).
+   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 184 passed, 2 skipped (sg020, 2026-10-30).
    - Run `nvidia-smi`, and check the job's memory limit: `sacct -j $SLURM_JOB_ID --format=ReqMem`. sg008 had
      80 GB, far below the node's 503 GB (see Gotchas).
 4. **Bookkeeping.** `ledger/allocations.jsonl` is absent from this repo copy, so no window's hours have been
@@ -87,6 +87,30 @@ main.tex. What main.tex proposes, what exists, and what the evidence says to bui
 | Scale (100k–500k charts), Plotly / Vega-Lite renderers | ~1k charts per dataset, one renderer | Renderer conventions (index axes) drive the extraction failures |
 | Real-harvested track (1–2k human questions) | T4a (automatic GT) only; T4b unstarted | The decisive test of the claim |
 
+**sg020 outcome (read this first).** Roadmap item 1 is answered, and the answer is *provenance-trained VLM readers*,
+not a learned encoder:
+- Fine-tuning the SigLIP encoder (with or without a facet loss) destroys transfer to OWID (T4a A pair 0.925 → 0.20–0.43).
+- A LoRA-trained 7B **schema reader** (`scripts/schema_lora.py`, 7 min of training on 612 synthetic charts) reads our
+  renderer's relative axes perfectly (120 / 120, 185 / 185, 0 false) and keeps the frozen VLM's OWID reading; its
+  VLM-schema join alone reaches the oracle on the clean v1 bridge (0.942) and beats the rule join on the OWID bridge
+  (0.927 vs 0.894). Seeds 42 / 43 identical; seed 44 evaluated in lane E44.
+- A LoRA-trained 7B **table reader** (`scripts/table_lora.py`) lifts our-renderer cells within 5% from 0.80 to 0.91
+  and answers on the clean bridges by 0.05–0.13 (cascade 0.613 → 0.730 / 0.633 → 0.686); roughly neutral on OWID.
+- Untuned combinations to finish evaluating: 32B schema + LoRA y-axis (`lora32schema_*`, lane L32: T4a A 0.927 /
+  cascade 0.982), 32B + linear facet OR (`facetor32b_*`), and the facet OR under paraphrase (lane FOX).
+
+Next, in order:
+1. **Finish and freeze the extraction stage for T4b**: LoRA schema reader (y-axis) on top of the 32B reader, LoRA
+   table reader for answers, cascade with the learned fallback. Both LoRA readers have 3 seeds (sg020).
+2. **LoRA readers few-shot on OWID** (`--keep-lineages 2`): do two labelled lineages remove the OWID false positives
+   and the small OWID cell-accuracy loss of the table reader?
+3. **Answer accuracy with LoRA tables everywhere** (T1, T4a × paraphrase) and the LoRA tables inside the join
+   (`--derender-join runs/loratable7b_*`), not only for answers.
+4. Then the remaining roadmap items below (second renderer, metrics, ColQwen2, T4b, Stage C).
+5. Reruns cut off at the end of sg020 (if `*_INVALID_cutoff` exists): `evalsets_lora32_pubbridge_k40` (lane L32's last
+   step, 32B + LoRA y-axis on the clean OWID bridge) and `evalsets_loraschema_s44_pubbridge_k40` (lane E44's last step).
+   Run CPU evaluations with `OMP_NUM_THREADS=1` and at most ~24 workers in total (sg020 load reached about 63).
+
 Ordered next steps (GPU nodes):
 
 1. **Facet heads as a method component.** Train facet slots (transform, role, time span, entity set, measure) on
@@ -96,6 +120,10 @@ Ordered next steps (GPU nodes):
    zero-shot. This is the method main.tex proposes, and the probe says it targets exactly the VLM readers' failure.
    Probe evidence (sg027): 2 labelled OWID lineages take the relative facet from 9 / 38 to 38 / 38 (2 false
    positives); the log facet needs a better signal on OWID (75 false positives).
+   **sg020 results:** encoder fine-tuning (with or without the facet loss) destroys transfer (T4a A pair 0.925 →
+   0.20–0.43), so keep the encoder frozen. A linear facet head on the frozen embedding *OR* the frozen VLM's answer
+   (`facet_schema.py --combine or`) takes the cascade to the oracle on both clean bridges (0.942 / 0.931) without
+   changing T4a; it is the current candidate extraction stage for the pre-registered cascade.
    **Started, not finished (sg027, stopped at the node switch):** `scripts/facet_schema.py` built
    `runs/facetschema7b_{bridge,pubbridge}` (the 7B VLM schema with its relative / level answer replaced by a linear
    facet head trained on each dataset's train charts; 114 / 960 and 138 / 1415 answers changed). The evaluation

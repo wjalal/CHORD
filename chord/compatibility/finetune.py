@@ -5,10 +5,16 @@ are frozen (no activations kept for them, since their parameters do not require 
 question side stays frozen (cached text-tower embeddings). Labels are the same train-split pair
 labels as the frozen pair model.
 
+Optional (sg020; main.tex "Stage A", L_facet): ``facet_weight`` > 0 adds linear facet heads on the fine-tuned image
+embedding, trained with cross-entropy on provenance labels of train-split charts (targets only): the display
+transform (level / relative / log) and the role (female / male / total / other). ``exclude_lineage_prefix`` /
+``keep_lineages`` drop held-out-source train lineages from both the pair and the facet labels (zero-shot / few-shot).
+
 Outputs are drop-in replacements for the frozen pipeline:
 * ``<run>/embeddings.npy`` + ``chart_ids.json`` + copied query cache + ``index_manifest.json``
   (revision ``<base>+ft:<hash>``), i.e. a regular encode run;
-* ``<run>/model.pt``: the jointly trained pair head, bound to that index.
+* ``<run>/model.pt``: the jointly trained pair head, bound to that index;
+* with facets: ``<run>/facets.json``, every chart's predicted facets (argmax and class probabilities).
 """
 
 from __future__ import annotations
@@ -24,7 +30,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from chord.compatibility.labels import OPS, build_pair_data, load_index
+from chord.compatibility.labels import OPS, build_pair_data, dropped_train_lineages, load_index
 from chord.compatibility.model import PairMLP
 from chord.compatibility.train import best_threshold, fit_temperature, pair_metrics, sigmoid
 from chord.hashing import sha256_file, stable_hash
@@ -46,6 +52,29 @@ class FinetuneConfig:
     seed: int = 42
     hidden: int = 256
     dropout: float = 0.1
+    facet_weight: float = 0.0
+    exclude_lineage_prefix: str = ""
+    keep_lineages: int = 0
+
+
+FACETS = {"transform": ("level", "relative", "log"), "role": ("female", "male", "total", "other")}
+
+
+def facet_labels(p) -> dict[str, int]:
+    """Provenance -> class index per facet (training targets only; never a model input)."""
+    transform = ("relative" if p.normalization == "index_base_year" else
+                 "log" if p.transform == "log_display" else "level")
+    role = next((r for r in ("female", "male", "total") if p.measure_id.startswith(r + "_")), "other")
+    return {"transform": FACETS["transform"].index(transform), "role": FACETS["role"].index(role)}
+
+
+class FacetHeads(torch.nn.Module):
+    def __init__(self, dim: int):
+        super().__init__()
+        self.heads = torch.nn.ModuleDict({f: torch.nn.Linear(dim, len(c)) for f, c in FACETS.items()})
+
+    def forward(self, emb: torch.Tensor) -> dict[str, torch.Tensor]:
+        return {f: h(emb) for f, h in self.heads.items()}
 
 
 def _pixels(data_root, store, ids, processor, device, dtype, batch=64) -> torch.Tensor:
@@ -109,14 +138,21 @@ def run_finetune(data_root, ds, base_index_rel: str, run_rel: str, cfg: Finetune
     seed_everything(cfg.seed, deterministic_torch=False)
     device = "cuda"
     ft = Finetuner(data_root, ds, base_index_rel, cfg, device)
-    data = {s: build_pair_data(data_root, ds, ft.index, s) for s in ("train", "dev", "test")}
+    drop = dropped_train_lineages(ds, cfg.exclude_lineage_prefix or None, cfg.keep_lineages)
+    data = {s: build_pair_data(data_root, ds, ft.index, s, drop_lineages=drop if s == "train" else None)
+            for s in ("train", "dev", "test")}
+    charts = [ds.store.chart(c) for c in ft.ids]
+    flab = {f: torch.tensor([facet_labels(p)[f] for p in charts], device=device) for f in FACETS}
+    fmask = torch.tensor([p.split == "train" and p.lineage_group not in drop for p in charts], device=device)
+    facets = FacetHeads(ft.index.emb.shape[1]).to(device) if cfg.facet_weight > 0 else None
     for d in data.values():
         for m in d.meta:
             m["chart_i_pos"], m["chart_j_pos"] = ft.pos[m["chart_i"]], ft.pos[m["chart_j"]]
     head = PairMLP(ft.index.emb.shape[1], cfg.hidden, cfg.dropout).to(device)
     params_enc = [p for mod in ft.trainable for p in mod.parameters()]
+    head_params = list(head.parameters()) + (list(facets.parameters()) if facets is not None else [])
     opt = torch.optim.AdamW([{"params": params_enc, "lr": cfg.lr_encoder},
-                             {"params": head.parameters(), "lr": cfg.lr_head}], weight_decay=cfg.weight_decay)
+                             {"params": head_params, "lr": cfg.lr_head}], weight_decay=cfg.weight_decay)
     run_dir = data_root.path(run_rel)
     ckpt = run_dir / "finetune_checkpoint.pt"
     state = {"step": 0, "epoch": 0, "best": -1.0, "bad": 0, "history": [], "best_step": None}
@@ -126,6 +162,8 @@ def run_finetune(data_root, ds, base_index_rel: str, run_rel: str, cfg: Finetune
             raise RuntimeError("finetune checkpoint has a different config")
         ft.model.load_state_dict(ck["encoder"], strict=False)
         head.load_state_dict(ck["head"])
+        if facets is not None:
+            facets.load_state_dict(ck["facets"])
         opt.load_state_dict(ck["optimizer"])
         state = ck["state"]
         log(f"resumed at step {state['step']}")
@@ -151,9 +189,13 @@ def run_finetune(data_root, ds, base_index_rel: str, run_rel: str, cfg: Finetune
             a, b = emb[inv[:len(idx)]], emb[inv[len(idx):]]
             logit = head(q_all[idx], a, b, op_all[idx])
             loss = (F.binary_cross_entropy_with_logits(logit, y_all[idx], reduction="none") * w_all[idx]).sum() / w_all[idx].sum()
+            if facets is not None and bool(fmask[uniq].any()):  # L_facet on this step's labelled train charts
+                keep = uniq[fmask[uniq]]
+                out = facets(emb[fmask[uniq]])
+                loss = loss + cfg.facet_weight * sum(F.cross_entropy(out[f], flab[f][keep]) for f in FACETS)
             opt.zero_grad(set_to_none=True)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(params_enc + list(head.parameters()), 1.0)
+            torch.nn.utils.clip_grad_norm_(params_enc + head_params, 1.0)
             opt.step()
             state["step"] += 1
             if state["step"] % cfg.eval_every_steps == 0 or s == steps_per_epoch - 1:
@@ -169,12 +211,15 @@ def run_finetune(data_root, ds, base_index_rel: str, run_rel: str, cfg: Finetune
                     state.update(best=m["auprc"], bad=0, best_step=state["step"])
                     best_blob = {"encoder": {k: v.detach().cpu().clone() for mod in ft.trainable
                                              for k, v in _named(ft.model, mod).items()},
-                                 "head": {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}}
+                                 "head": {k: v.detach().cpu().clone() for k, v in head.state_dict().items()},
+                                 "facets": ({k: v.detach().cpu().clone() for k, v in facets.state_dict().items()}
+                                            if facets is not None else None)}
                 else:
                     state["bad"] += 1
                 buf = io.BytesIO()
                 torch.save({"encoder": {k: v for mod in ft.trainable for k, v in _named(ft.model, mod).items()},
                             "head": head.state_dict(), "optimizer": opt.state_dict(), "state": state,
+                            "facets": facets.state_dict() if facets is not None else None,
                             "config": asdict(cfg)}, buf)
                 atomic_write_bytes(ckpt, buf.getvalue())
                 if state["bad"] >= cfg.patience_evals:
@@ -186,7 +231,26 @@ def run_finetune(data_root, ds, base_index_rel: str, run_rel: str, cfg: Finetune
     if best_blob is not None:
         ft.model.load_state_dict(best_blob["encoder"], strict=False)
         head.load_state_dict(best_blob["head"])
+        if facets is not None:
+            facets.load_state_dict(best_blob["facets"])
     emb_all = ft.embed_all()
+    facet_metrics = {}
+    if facets is not None:
+        with torch.no_grad():
+            facets.eval()
+            prob = {f: torch.softmax(v.float(), -1).cpu().numpy() for f, v in facets(emb_all).items()}
+        write_json(data_root.path(run_rel) / "facets.json", {
+            c: {f: {"label": FACETS[f][int(prob[f][i].argmax())],
+                    "probs": {k: round(float(x), 4) for k, x in zip(FACETS[f], prob[f][i])}} for f in FACETS}
+            for i, c in enumerate(ft.ids)})
+        for split in ("train", "dev", "test"):
+            rows = [i for i, p in enumerate(charts) if p.split == split]
+            facet_metrics[split] = {f: {"accuracy": float(np.mean([prob[f][i].argmax() == int(flab[f][i]) for i in rows])),
+                                        "recall": {c: f"{sum(1 for i in rows if int(flab[f][i]) == k and prob[f][i].argmax() == k)}/"
+                                                      f"{sum(1 for i in rows if int(flab[f][i]) == k)}"
+                                                   for k, c in enumerate(FACETS[f])}}
+                                    for f in FACETS} if rows else {}
+        log(f"facets: {facet_metrics}")
     logits = {s: _pair_logits(head, emb_all, d, device) for s, d in data.items()}
     temperature = fit_temperature(logits["dev"], data["dev"].y)
     threshold = best_threshold(data["dev"].y, sigmoid(logits["dev"] / temperature))
@@ -210,7 +274,7 @@ def run_finetune(data_root, ds, base_index_rel: str, run_rel: str, cfg: Finetune
                 "index_charts": manifest["charts"], "revision": manifest["revision"],
                 "encoder": manifest["model_id"], "dataset_hash": ds.dataset_hash, "ocr_text": False}, buf)
     atomic_write_bytes(run_dir / "model.pt", buf.getvalue())
-    return {"metrics": metrics, "temperature": temperature, "threshold": threshold,
+    return {"metrics": metrics, "facets": facet_metrics, "temperature": temperature, "threshold": threshold,
             "best_step": state["best_step"], "history": state["history"],
             "seconds": round(time.perf_counter() - t0, 1),
             "peak_gpu_mem_mb": torch.cuda.max_memory_allocated() / 2**20}

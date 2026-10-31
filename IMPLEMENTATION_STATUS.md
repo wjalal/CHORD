@@ -504,9 +504,29 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
   provenance labels as targets. Synthetic test: relative 18 / 18, role 0.988. Zero-shot OWID: role 275 / 275,
   relative 9 / 38 (image) or 25 / 38 (+ OCR text); with 2 / 5 / 10 OWID train lineages (`--keep-holdout`) relative
   38 / 38 at 2 / 6 / 3 false positives; the log head over-fires on OWID (~75 false positives at every N).
-- **`scripts/facet_schema.py`** (sg027): writes a VLM schema run whose relative / level answer comes from a linear facet
-  head (runs `facetschema7b_{bridge,pubbridge}`); its evaluation was stopped at the node switch (NEXT_NODE_PLAN
-  roadmap item 1).
+- **`scripts/facet_schema.py`** (sg027 / sg020): writes a VLM schema run whose relative / level answer comes from a
+  facet head (a linear probe, or `--facets <finetune run>`). Clean bridges (`evalsets_facetschema_*`): VLM join
+  0.718 → 0.796 / 0.812 → 0.872, cascade 0.922 → 0.942 / 0.923. `DerenderJoinScorer.from_runs` accepts a derived
+  schema run (`derived_from`) with its source's question parse.
+- **`finetune-pair --facet-weight`** (sg020; `FacetHeads`, `facet_labels`, `--exclude-lineage-prefix`,
+  `--keep-lineages`): main.tex's L_facet in Stage A fine-tuning; writes `facets.json`. First seed, zero-shot on
+  T4a: OWID relative / log 0 / 38, pair test AUROC 0.904 → 0.800. Three seeds, Stage A strict success: frozen
+  0.925, fine-tuned 0.429, + facet loss 0.200, + facet loss with N = 2 0.766 (negative: keep the encoder frozen).
+  Tests `tests/test_facets.py`.
+- **`facet_schema.py --combine or`** (sg020): relative if the VLM or the linear facet head says so (lane FO,
+  `facetor_*`, `*_facetor_*`). VLM join / cascade: clean v1 bridge 0.796 / 0.942 (oracle 0.942), clean OWID bridge
+  0.927 / 0.931 (oracle 0.931), T4a A 0.784 / 0.961 and B 0.798 / 0.863 (unchanged).
+- **32B + LoRA y-axis** (`schema_lora.py apply --replies-from`, lane L32): T4a A 0.927 / 0.982, B 0.957 / 0.986, clean
+  v1 bridge 0.942 / 0.942 (VLM join / cascade); best extraction stage on both renderers so far.
+- **Facet OR under paraphrase** (lane FOX): cascade T1 OWID bridge 0.925 (ceiling), T1 v1 bridge 0.694, T4a × para A 0.916 / B 0.714.
+- **`scripts/table_lora.py`** (sg020): LoRA on Qwen2.5-VL-7B for chart-to-table (targets: displayed provenance values
+  under the base reply's title and legend header). Our-renderer cells within 5%: 0.80 → 0.91–0.92; OWID 0.84 → 0.80.
+  Answers on the clean bridges: gold 0.718 → 0.752 / 0.667 → 0.745, cascade 0.613 → 0.730 / 0.633 → 0.686.
+  Runs `lora_table7b_owidg_zs`, `loratable7b_owidg_zs_*`, `tableqalora{,cc}_*`; seed 43 replicates (`*_s43_*`,
+  `tableqalora43_*`: cascade 0.730 / 0.678, gold 0.782 / 0.763). Three seeds: clean-bridge cascade 0.727 ± 0.006 /
+  0.682 ± 0.004 (7B tables 0.613 / 0.633); T4a gold 0.694 / 0.699 (7B 0.659 / 0.680).
+- **`scripts/schema_lora.py`** (sg020): LoRA on Qwen2.5-VL-7B teaching only the y-axis answer (targets = the base
+  VLM's reply with the y-axis set from provenance); `apply` writes a derived schema run (lane SL).
 - **T4a × paraphrase** (sg027, `para_phi4_t4a`, `chartlake_lite_owidgrapher{,_bridge}_para`, `*_t4a_para_*`): learned
   pair zero-shot 0.902 (A); VLM-schema join 0.591 / 0.891 (7B / 32B reader) on A, 0.605 / 0.911 on B; cascade
   0.916 / 0.930 (A), 0.707 (7B, zero-shot) / 0.914 (32B) on B; frozen parsed join 0.332 / 0.314; 32B reranker A 0.723,
