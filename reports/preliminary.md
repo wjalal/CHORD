@@ -719,6 +719,30 @@ rows).**
     seed-42 LoRA reader's y-axis; no new model run): VLM join / cascade T4a A 0.927 / **0.982** (oracle 0.982), T4a B
     0.957 / **0.986** (oracle 1.000), clean v1 bridge **0.942 / 0.942** (oracle 0.942); clean OWID bridge was still
     running at the end of sg020. This is the best extraction stage on both renderers so far.
+  - **The candidate frozen pipeline, end to end** (sg010, lane C2, `*_frozen_*`): 32B schema reader with the LoRA
+    y-axis answer, LoRA tables inside the join (not only for answering), cascade with the zero-shot learned fallback,
+    answers with LoRA tables. Every component is trained only on synthetic provenance; no OWID label.
+
+    | Test | VLM-schema join alone | Cascade | Oracle | Cascade answers (gold evidence) |
+    |---|---:|---:|---:|---|
+    | T4a A | 0.914 | **0.981** | 0.982 | 0.657 with change-chart reading (0.693) |
+    | T4a B | 0.957 | **0.986** | 1.000 | **0.726** with change-chart reading (0.698; oracle set 0.707) |
+    | Clean v1 bridge | 0.942 | **0.942** | 0.942 | **0.748** (0.752) |
+    | Clean OWID bridge | 0.927 | **0.931** | 0.931 | 0.672 (0.745) |
+
+    Strict success is at or within 0.001 of the oracle on all four sets except T4a B (0.986 vs 1.000).
+    Stage A (lane C5, `eval_frozen_*`, seed-42 replicate readers `*_r42`, retrained on sg010 because the sg020 adapter
+    weights are owner-only): clean WDI v1 **1.000** (answers 0.767, gold 0.762), clean OWID **0.999** (0.730 / 0.728),
+    T1 WDI v1 **0.714** = pool ceiling (parsed join 0.709; answers 0.471, gold 0.641), T1 OWID **0.996** = ceiling
+    (0.630 / 0.619). Three seeds of both readers (`*_r42` .. `*_r44`, lane C6): strict success identical on every set
+    (1.000 / 0.999 / 0.714 / 0.996); cascade answers 0.762 ± 0.013, 0.721 ± 0.010, 0.453 ± 0.016, 0.621 ± 0.012. Under paraphrase (lane C4, `*_frozen_t1para_*`, `*_t4a_para_frozen_*`): T1 v1 bridge **0.733** =
+    pool ceiling (parsed join + learned 0.728), T1 OWID bridge **0.925** = ceiling, T4a × paraphrase A **0.930**
+    (oracle 0.932) and B **0.923** (oracle 0.955; previous best 0.914). Few-shot (lane C3, 2 OWID lineages): the
+    2-lineage schema reader does not change T4a extraction (VLM join 0.784 / 0.798, as zero-shot); the 2-lineage
+    learned fallback lifts the 7B cascade (0.961 → 0.971 A, 0.863 → 0.975 B); with the 32B reader the cascade is
+    already at the oracle zero-shot (A 0.982; B 0.986 with the zero-shot or the 2-lineage reader alike). The cut-off
+    sg020 reruns finished on sg010: 32B + LoRA on the clean OWID bridge 0.927 / 0.931, schema seed 44 there 0.927 /
+    0.931 (all three seeds identical).
   - **The facet OR signal under paraphrase** (lane FOX; 7B reader, facet head as in lane FO): cascade T1 OWID bridge
     **0.925** (= pool ceiling; parsed join + learned 0.913, 7B cascade 0.844), T1 v1 bridge 0.694 (ceiling 0.733;
     parsed join + learned 0.728, 7B cascade 0.665), T4a × paraphrase A 0.916 / B 0.714 (7B cascade 0.916 / 0.707).

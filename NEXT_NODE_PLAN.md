@@ -87,7 +87,17 @@ main.tex. What main.tex proposes, what exists, and what the evidence says to bui
 | Scale (100k–500k charts), Plotly / Vega-Lite renderers | ~1k charts per dataset, one renderer | Renderer conventions (index axes) drive the extraction failures |
 | Real-harvested track (1–2k human questions) | T4a (automatic GT) only; T4b unstarted | The decisive test of the claim |
 
-**sg020 outcome (read this first).** Roadmap item 1 is answered, and the answer is *provenance-trained VLM readers*,
+**sg010 outcome (read this first).** The candidate frozen pipeline (32B schema reader + LoRA y-axis answer, LoRA
+tables in the join, cascade with the zero-shot learned fallback; trained only on synthetic provenance) reaches the
+oracle or the retrieval-pool ceiling on every track measured: clean Stage A (1.000 / 0.999), clean bridges (0.942 /
+0.931), T4a (0.981 / 0.986, oracle 0.982 / 1.000), T1 (0.714 / 0.996 / 0.733 / 0.925, all ceilings), T4a × paraphrase
+(0.930 / 0.923, oracle 0.932 / 0.955). OWID labels add nothing once the 32B reader is in. The open weakness is answers
+under paraphrase on WDI v1 (0.471 vs gold 0.641). **Freeze this pipeline and pre-register it for T4b**; the learned
+component's measured role is the fallback (T4a × paraphrase B: 32B join 0.920 → cascade 0.923; with the 7B reader it
+carries far more). Seeds: schema LoRA 3 seeds (sg020, identical), table LoRA 3 seeds; sg010 retrained seed-42..44
+replicates (`*_r42` .. `*_r44`) because sg020 adapter weights are owner-only (see Gotchas).
+
+**sg020 outcome.** Roadmap item 1 is answered, and the answer is *provenance-trained VLM readers*,
 not a learned encoder:
 - Fine-tuning the SigLIP encoder (with or without a facet loss) destroys transfer to OWID (T4a A pair 0.925 → 0.20–0.43).
 - A LoRA-trained 7B **schema reader** (`scripts/schema_lora.py`, 7 min of training on 612 synthetic charts) reads our
@@ -100,7 +110,8 @@ not a learned encoder:
   cascade 0.982), 32B + linear facet OR (`facetor32b_*`), and the facet OR under paraphrase (lane FOX).
 
 Next, in order:
-1. **Finish and freeze the extraction stage for T4b**: LoRA schema reader (y-axis) on top of the 32B reader, LoRA
+1. **Finish and freeze the extraction stage for T4b** (sg010: the candidate reaches the oracle on 3 of 4 sets and
+   0.986 / 1.000 on T4a B; under paraphrase in lane C4): LoRA schema reader (y-axis) on top of the 32B reader, LoRA
    table reader for answers, cascade with the learned fallback. Both LoRA readers have 3 seeds (sg020).
 2. **LoRA readers few-shot on OWID** (`--keep-lineages 2`): do two labelled lineages remove the OWID false positives
    and the small OWID cell-accuracy loss of the table reader?
@@ -407,6 +418,13 @@ Next, in order:
    from templates and the rule parser reads them.
 
 ## Gotchas found so far
+
+- **LoRA adapter weights are owner-only.** `safetensors` wrote every sg020 `adapter_model.safetensors` with mode 0600, so
+  other accounts cannot load the adapters (sislam76 on sg010: "No such file"). Fix from the owning account:
+  `chmod g+rw /scratch/wjalal/chord/runs/lora_*/adapter_model.safetensors`. `schema_lora.py` / `table_lora.py` now
+  chmod 0660 after saving (sg010).
+- **`peft`** was missing from sislam76's `envs/wasif`; installed on sg010 (0.21.2, with the user's approval). Check each
+  account's env for it before the LoRA scripts run.
 
 - **Lint baseline.** ruff 0.17.2 (`envs/wasif` on sislam76) reports about 113 findings over `chord/ tests/ scripts/`.
   They are mostly import order, unused `noqa` and regex aliases; wjalal's env has no ruff, so sg031 code was never

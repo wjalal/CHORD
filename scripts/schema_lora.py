@@ -99,6 +99,8 @@ def train(args, dr, ds) -> None:
                 print(log[-1], flush=True)
     out.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(out)
+    for f in out.iterdir():  # safetensors writes the weights owner-only (0600); other team accounts must read them
+        f.chmod(0o660)
     write_json(out / "train_manifest.json", {
         "dataset": args.dataset, "schema": args.schema, "model_id": args.model_id, "train_charts": len(items),
         "relative": sum("changes" in t for _, t in items), "exclude_lineage_prefix": args.exclude_lineage_prefix,

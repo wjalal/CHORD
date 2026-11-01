@@ -516,6 +516,12 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
 - **`facet_schema.py --combine or`** (sg020): relative if the VLM or the linear facet head says so (lane FO,
   `facetor_*`, `*_facetor_*`). VLM join / cascade: clean v1 bridge 0.796 / 0.942 (oracle 0.942), clean OWID bridge
   0.927 / 0.931 (oracle 0.931), T4a A 0.784 / 0.961 and B 0.798 / 0.863 (unchanged).
+- **Frozen pipeline candidate** (sg010, lane C2, `eval_t4a_owidg_frozen_k20`, `evalsets_{t4a_owidgb_,}frozen_*`):
+  cascade 0.981 / 0.986 / 0.942 / 0.931 (T4a A / B / clean bridges; oracle 0.982 / 1.000 / 0.942 / 0.931); answers
+  0.657 / 0.726 (change charts) / 0.748 / 0.672. Stage A (lane C5): clean WDI v1 1.000, clean OWID 0.999, T1 WDI
+  v1 0.714 (pool ceiling), T1 OWID 0.996 (ceiling). Under paraphrase (lane C4): T1 bridges 0.733 / 0.925 (ceilings),
+  T4a × para 0.930 / 0.923. Stage A over 3 reader seeds (lane C6): strict success identical; answers 0.762 / 0.721 /
+  0.453 / 0.621 (clean WDI, clean OWID, T1 WDI, T1 OWID).
 - **32B + LoRA y-axis** (`schema_lora.py apply --replies-from`, lane L32): T4a A 0.927 / 0.982, B 0.957 / 0.986, clean
   v1 bridge 0.942 / 0.942 (VLM join / cascade); best extraction stage on both renderers so far.
 - **Facet OR under paraphrase** (lane FOX): cascade T1 OWID bridge 0.925 (ceiling), T1 v1 bridge 0.694, T4a × para A 0.916 / B 0.714.
