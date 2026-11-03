@@ -146,3 +146,26 @@ def test_pool_sets_never_use_charts_from_another_split(families):
     rows = label_pool_sets(SimpleNamespace(store=store, questions=qs), "train",
                            {q.question_id: corpus for q in qs}, 8, seed=7)
     assert rows and not any(c in moved for r in rows for c in r["charts"])
+
+
+def test_topk_sets_are_the_pool_prefixes_oracle_labelled_in_split(families):
+    from types import SimpleNamespace
+
+    from chord.compatibility.set_model import label_topk_sets
+
+    fam, store, orig, _ = _bridge(families)
+    qs, _, _ = generate_family_questions(fam, "train", orig, store, seed=42)
+    corpus = sorted(c for c, ch in store.charts.items() if ch.in_corpus)
+    moved = corpus[0]  # first in every pool; pretend it belongs to a test lineage
+    store.charts[moved] = replace(store.charts[moved], split="test")
+    gold_first = {q.question_id: list(q.gold_chart_ids) + [c for c in corpus if c not in q.gold_chart_ids] for q in qs}
+    rows = label_topk_sets(SimpleNamespace(store=store, questions=qs), "train", gold_first)
+    qmap = {q.question_id: q for q in qs}
+    assert rows and {r["kind"] for r in rows} <= {"relevance_topk", "non_minimal"}
+    for r in rows:
+        q = qmap[r["question_id"]]
+        assert moved not in r["charts"] and r["size"] in (2, 3)
+        pool = [c for c in gold_first[q.question_id] if c != moved]
+        assert r["charts"] == sorted(pool[:r["size"]])
+        assert r["label"] == int(validate_evidence_set(q, r["charts"], store).status == "valid"
+                                 and r["kind"] != "non_minimal")

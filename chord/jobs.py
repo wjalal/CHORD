@@ -371,14 +371,12 @@ def run_train_retriever(data_root: DataRoot, dataset_rel: str, index_rel: str, r
     return 0
 
 
-def run_train_set(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel: str, owner: str,
-                  cfg, *, device: str = "auto", coverage_ocr_rel: str | None = None) -> int:
-    import torch
-
+def _set_training_inputs(data_root: DataRoot, dataset_rel: str, index_rel: str, cfg,
+                         coverage_ocr_rel: str | None):
+    """Dataset, embedding index, OCR-text vectors, coverage, featurizer, labelled candidate sets per split
+    (with the pool / top-k sets and the lineage drop that ``cfg`` asks for) and question texts."""
     from chord.compatibility.labels import load_index
-    from chord.compatibility.set_model import (EntityCoverage, LearnedSetScorer, _logits, _tensors,
-                                               cached_labels, SetFeaturizer, train_set_model)
-    from chord.compatibility.train import pair_metrics, sigmoid
+    from chord.compatibility.set_model import EntityCoverage, SetFeaturizer, cached_labels
     from chord.retrieval.embed import load_chart_texts
 
     ds = load_dataset(data_root, dataset_rel)
@@ -394,31 +392,46 @@ def run_train_set(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel
     feat = SetFeaturizer(index, text_vecs, coverage)
     rows = {s: cached_labels(data_root, ds, s, 42, cfg.extra_negatives) for s in ("train", "dev", "test")}
     qtext = {q.question_id: q.question for q in ds.questions}
-    if cfg.pool_sets:
+    if cfg.pool_sets or cfg.topk_sets:
         if coverage_ocr_rel is None:
-            raise ValueError("pool_sets needs --coverage-ocr (its OCR run drives the BM25+OCR pools)")
-        from chord.compatibility.set_model import label_pool_sets
+            raise ValueError("pool_sets / topk_sets need --coverage-ocr (its OCR run drives the BM25+OCR pools)")
+        from chord.compatibility.set_model import label_pool_sets, label_topk_sets
         from chord.io import read_jsonl, write_jsonl
         from chord.retrieval.bm25 import OCRBM25Retriever
 
         bm = OCRBM25Retriever(load_ocr(data_root, coverage_ocr_rel, ds.store.public_corpus())).fit_or_load(
             ds.store.public_corpus())
-        for s in ("train", "dev"):  # test rows stay as-is (reported metrics comparable to v3)
+
+        def split_pools(s: str) -> dict[str, list[str]]:
             # "insplit": pools are the top pool_k charts *of this split* in the full-corpus BM25+OCR
             # ranking (earlier caches without the suffix mixed in other splits' charts as negatives).
-            path = data_root.path(f"runs/setlabels/{ds.dataset_hash[:16]}_{s}_pool{cfg.pool_k}x{cfg.pool_sets}"
-                                  "_insplit.jsonl")
-            if path.exists():
-                extra = read_jsonl(path)
-            else:
-                in_split = {c for c, ch in ds.store.charts.items() if ch.split == s}
-                n_all = len(ds.store.public_corpus().ids())
-                pools = {q.question_id: [c for c, _ in bm.retrieve(q.question, n_all) if c in in_split][:cfg.pool_k]
-                         for q in ds.questions if q.split == s}
-                extra = label_pool_sets(ds, s, pools, cfg.pool_sets, 42)
-                write_jsonl(path, extra)
-            print(f"{s}: +{len(extra)} pool sets ({sum(r['label'] for r in extra)} positive)")
-            rows[s] = rows[s] + extra
+            in_split = {c for c, ch in ds.store.charts.items() if ch.split == s}
+            n_all = len(ds.store.public_corpus().ids())
+            return {q.question_id: [c for c, _ in bm.retrieve(q.question, n_all) if c in in_split][:cfg.pool_k]
+                    for q in ds.questions if q.split == s}
+
+        for s in ("train", "dev"):  # test rows stay as-is (reported metrics comparable to v3)
+            pools = None
+            if cfg.pool_sets:
+                path = data_root.path(f"runs/setlabels/{ds.dataset_hash[:16]}_{s}_pool{cfg.pool_k}x{cfg.pool_sets}"
+                                      "_insplit.jsonl")
+                if path.exists():
+                    extra = read_jsonl(path)
+                else:
+                    pools = split_pools(s)
+                    extra = label_pool_sets(ds, s, pools, cfg.pool_sets, 42)
+                    write_jsonl(path, extra)
+                print(f"{s}: +{len(extra)} pool sets ({sum(r['label'] for r in extra)} positive)")
+                rows[s] = rows[s] + extra
+            if cfg.topk_sets:
+                path = data_root.path(f"runs/setlabels/{ds.dataset_hash[:16]}_{s}_pool{cfg.pool_k}_top23_insplit.jsonl")
+                if path.exists():
+                    extra = read_jsonl(path)
+                else:
+                    extra = label_topk_sets(ds, s, pools if pools is not None else split_pools(s))
+                    write_jsonl(path, extra)
+                print(f"{s}: +{len(extra)} relevance top-2/3 sets ({sum(r['label'] for r in extra)} positive)")
+                rows[s] = rows[s] + extra
     if cfg.exclude_lineage_prefix:  # zero-shot / few-shot runs: drop (all but keep_lineages of) these lineages
         from chord.compatibility.labels import dropped_train_lineages
 
@@ -428,6 +441,18 @@ def run_train_set(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel
         rows["train"] = [r for r in rows["train"] if lineage[r["question_id"]] not in drop]
         print(f"train: dropped {before - len(rows['train'])} sets from {len(drop)} lineages "
               f"{cfg.exclude_lineage_prefix}* (kept {cfg.keep_lineages})")
+    return ds, index, text_vecs, coverage, feat, rows, qtext
+
+
+def run_train_set(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel: str, owner: str,
+                  cfg, *, device: str = "auto", coverage_ocr_rel: str | None = None) -> int:
+    import torch
+
+    from chord.compatibility.set_model import LearnedSetScorer, _logits, _tensors, train_set_model
+    from chord.compatibility.train import pair_metrics, sigmoid
+
+    ds, index, text_vecs, coverage, feat, rows, qtext = _set_training_inputs(
+        data_root, dataset_rel, index_rel, cfg, coverage_ocr_rel)
     run_dir = data_root.path(run_rel)
     if (run_dir / "run.json").exists() and read_json(run_dir / "run.json")["status"] == "completed":
         print(f"{run_rel} already complete")
@@ -461,6 +486,87 @@ def run_train_set(data_root: DataRoot, dataset_rel: str, index_rel: str, run_rel
     finalize_run(data_root, run_rel, "completed", metrics=metrics)
     print(json.dumps({s: {k: metrics[s]["overall"][k] for k in ("auroc", "auprc", "n", "positives")}
                       for s in rows}, indent=2))
+    return 0
+
+
+def run_train_set_rl(data_root: DataRoot, dataset_rel: str, init_rel: str, run_rel: str, owner: str, cfg, *,
+                     derender_rel: str, answer_ocr_rel: str | None = None, device: str = "auto") -> int:
+    """Stage C: GRPO from a Stage B set model (``init_rel``) with a frozen-reader answer reward
+    (``set_rl``). The candidate rows, lineage drop and features are the initial model's own."""
+    import copy
+    import dataclasses
+
+    import torch
+
+    from chord.compatibility.set_model import (LearnedSetScorer, SetTrainConfig, SetTransformer, _logits,
+                                               _tensors)
+    from chord.compatibility.set_rl import set_rewards, train_set_rl
+    from chord.compatibility.train import best_threshold, fit_temperature, pair_metrics, sigmoid
+    from chord.retrieval.ocr_optional import load_ocr
+
+    run_dir = data_root.path(run_rel)
+    if (run_dir / "run.json").exists() and read_json(run_dir / "run.json")["status"] == "completed":
+        print(f"{run_rel} already complete")
+        return 0
+    dev_ = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
+    ck = torch.load(data_root.path(f"{init_rel}/set_model.pt"), map_location=dev_, weights_only=False)
+    names = {f.name for f in dataclasses.fields(SetTrainConfig)}
+    scfg = SetTrainConfig(**{k: v for k, v in ck["train_config"].items() if k in names})
+    index_rel, coverage_ocr_rel = ck["index_rel"], ck["coverage_ocr_rel"]
+    ds, index, text_vecs, coverage, feat, rows, qtext = _set_training_inputs(
+        data_root, dataset_rel, index_rel, scfg, coverage_ocr_rel)
+    if ck["dataset_hash"] != ds.dataset_hash:
+        raise ValueError(f"{init_rel} was trained on another dataset")
+    corpus = ds.store.public_corpus()
+    tables = load_ocr(data_root, derender_rel, corpus)
+    texts = load_ocr(data_root, answer_ocr_rel or coverage_ocr_rel, corpus)
+    labels = {}  # entity id -> label, for grading answers against the reference (as table-qa does)
+    for cid in ds.store.charts:
+        t = ds.store.table(cid)
+        labels.update(dict(zip(t["entity_id"], t["entity_label"])))
+    questions = {q.question_id: q for q in ds.questions}
+    t0 = time.perf_counter()
+    reward = {s: set_rewards(rows[s], questions, tables, texts, labels, cfg.size_penalty, cfg.change_charts)
+              for s in ("train", "dev")}
+    diag = {}
+    for s in ("train", "dev"):
+        y = np.array([r["label"] for r in rows[s]])
+        size = np.array([r["size"] for r in rows[s]])
+        correct = reward[s] + cfg.size_penalty * (size - 2)
+        diag[s] = {"reward_seconds": round(time.perf_counter() - t0, 1),
+                   "answer_correct_valid_sets": float(correct[y == 1].mean()),
+                   "answer_correct_invalid_sets": float(correct[y == 0].mean())}
+    print(json.dumps(diag, indent=2))
+    if not (run_dir / "run.json").exists():
+        create_run(data_root, run_rel, owner, {"dataset": dataset_rel, "init_model": init_rel, "index": index_rel,
+                                               "config": to_dict(cfg), "derender": derender_rel,
+                                               "answer_ocr": answer_ocr_rel or coverage_ocr_rel,
+                                               "n_sets": {s: len(r) for s, r in rows.items()}}, ds.dataset_hash)
+    model = SetTransformer(**ck["model_config"]).to(dev_)
+    model.load_state_dict(ck["model"])
+    ref = copy.deepcopy(model)
+    tens = {s: _tensors(feat, rows[s], qtext, dev_) for s in ("train", "dev")}
+    best_state, history = train_set_rl(model, ref, tens, rows, reward, cfg, dev_)
+    model.load_state_dict(best_state)
+    y_dev = tens["dev"][5].cpu().numpy()
+    dev_logits = _logits(model, tens["dev"])
+    temperature = fit_temperature(dev_logits, y_dev)
+    threshold = best_threshold(y_dev, sigmoid(dev_logits / temperature))
+    metrics = {"temperature": temperature, "threshold": threshold, "history": history, "reward_diagnostics": diag,
+               "train_seconds": round(time.perf_counter() - t0, 1), "peak_gpu_mem_mb": _peak_gpu_mb()}
+    for s, r in rows.items():
+        p = sigmoid(_logits(model, _tensors(feat, r, qtext, dev_)) / temperature)
+        metrics[s] = {"overall": pair_metrics(np.array([x["label"] for x in r], dtype=float), p, threshold)}
+    buf = io.BytesIO()
+    torch.save({"model": model.state_dict(), "model_config": model.config, "train_config": ck["train_config"],
+                "rl_config": to_dict(cfg), "init_model": init_rel, "temperature": temperature,
+                "threshold": threshold, "index_rel": index_rel, "index_charts": index.manifest["charts"],
+                "revision": index.manifest["revision"], "dataset_hash": ds.dataset_hash,
+                "coverage_ocr_rel": coverage_ocr_rel}, buf)
+    atomic_write_bytes(run_dir / "set_model.pt", buf.getvalue())
+    LearnedSetScorer(data_root, run_rel, index, text_vecs, device=dev_, coverage=coverage)  # load check
+    finalize_run(data_root, run_rel, "completed", metrics=metrics)
+    print(json.dumps({s: {k: metrics[s]["overall"][k] for k in ("auroc", "auprc")} for s in rows}, indent=2))
     return 0
 
 

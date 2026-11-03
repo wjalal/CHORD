@@ -84,6 +84,12 @@ class SetTrainConfig:
     pool_k: int = 40
     exclude_lineage_prefix: str | None = None  # drop these lineages from the train split (zero-shot runs)
     keep_lineages: int = 0  # ... except this many of them (fixed hash order): few-shot curves
+    # main.tex Stage B: a listwise loss per question (valid minimal sets above every other candidate, including
+    # twin-corrupted sets and, with topk_sets, the relevance-only top-2 / top-3 sets), added to the BCE with this
+    # weight. 0 = BCE only, with the v1 batching.
+    listwise_weight: float = 0.0
+    topk_sets: bool = False  # add each question's relevance-only top-2 / top-3 pool sets (needs coverage OCR)
+    text_dropout: float = 0.0  # caption dropout: zero a chart's OCR-text embedding with this probability (training)
 
 
 # Role words cover both publishers' vocabularies: World Bank titles say "female"/"male", OWID titles
@@ -234,6 +240,22 @@ def label_pool_sets(ds, split: str, pools: dict[str, list[str]], n_sets: int, se
     return out
 
 
+def label_topk_sets(ds, split: str, pools: dict[str, list[str]]) -> list[dict]:
+    """Relevance-only sets: each question's top-2 and top-3 retrieved charts, i.e. what a relevance ranker returns,
+    oracle-labelled (mostly negatives: twins and same-measure distractors rank high). ``pools`` are ranked and may
+    contain gold charts; charts from another split are dropped, as in ``label_pool_sets``."""
+    store, out = ds.store, []
+    for q in (q for q in ds.questions if q.split == split):
+        pool = [c for c in pools.get(q.question_id, []) if store.chart(c).split == split]
+        cache = {}
+        for size in (2, 3):
+            if len(pool) >= size:
+                row = _label_row(q, pool[:size], "relevance_topk", store, cache)
+                if row is not None:
+                    out.append(row)
+    return out
+
+
 def cached_labels(data_root, ds, split: str, seed: int, extra_negatives: int) -> list[dict]:
     path = data_root.path(f"runs/setlabels/{ds.dataset_hash[:16]}_{split}_s{seed}_n{extra_negatives}.jsonl")
     if path.exists():
@@ -309,6 +331,42 @@ def _logits(model, tens, batch=4096):
                             op[i:i + batch]).float().cpu() for i in range(0, len(q), batch)]).numpy()
 
 
+def _segment_logsumexp(v, g, n: int):
+    """logsumexp of ``v`` within each of ``n`` segments ``g``; -inf for a segment whose values are all -inf."""
+    m = torch.full((n,), float("-inf"), device=v.device, dtype=v.dtype).scatter_reduce(0, g, v, "amax")
+    m = torch.where(torch.isfinite(m), m, torch.zeros_like(m)).detach()
+    return m + torch.log(torch.zeros(n, device=v.device, dtype=v.dtype).index_add(0, g, torch.exp(v - m[g])))
+
+
+def listwise_loss(logit, y, g):
+    """Mean over questions (segments ``g``) with both a positive and a negative candidate of
+    -log(sum_valid e^s / sum_all e^s): the valid minimal sets ranked above every other candidate set."""
+    n = int(g.max()) + 1
+    npos = torch.zeros(n, device=y.device).index_add(0, g, y)
+    cnt = torch.zeros(n, device=y.device).index_add(0, g, torch.ones_like(y))
+    ok = (npos > 0) & (npos < cnt)
+    if not bool(ok.any()):
+        return logit.sum() * 0.0
+    lse_all = _segment_logsumexp(logit, g, n)
+    lse_pos = _segment_logsumexp(logit.masked_fill(y < 0.5, float("-inf")), g, n)
+    return (lse_all - lse_pos)[ok].mean()
+
+
+def _question_batches(groups: list[torch.Tensor], bs: int, gen: torch.Generator) -> list[tuple]:
+    """Batches of whole questions (shuffled), about ``bs`` rows each: [(row idx, local question id)]."""
+    out, cur, cur_g, size = [], [], [], 0
+    for qi in torch.randperm(len(groups), generator=gen).tolist():
+        cur.append(groups[qi])
+        cur_g.append(torch.full((len(groups[qi]),), len(cur) - 1, dtype=torch.long))
+        size += len(groups[qi])
+        if size >= bs:
+            out.append((torch.cat(cur), torch.cat(cur_g)))
+            cur, cur_g, size = [], [], 0
+    if cur:
+        out.append((torch.cat(cur), torch.cat(cur_g)))
+    return out
+
+
 def train_set_model(feat: SetFeaturizer, rows: dict, qtext: dict, cfg: SetTrainConfig, ckpt: Path,
                     device, log=print):
     """rows: {"train": [...], "dev": [...]}. Per-epoch atomic checkpoints; resumes from ``ckpt``."""
@@ -335,14 +393,29 @@ def train_set_model(feat: SetFeaturizer, rows: dict, qtext: dict, cfg: SetTrainC
         cells[k] = cells.get(k, 0) + 1
     w = torch.tensor([len(keys) / (len(cells) * cells[k]) for k in keys], device=device)
     n, bs = len(y), cfg.batch_size
+    if cfg.listwise_weight:
+        by_q: dict[str, list[int]] = {}
+        for i, r in enumerate(rows["train"]):
+            by_q.setdefault(r["question_id"], []).append(i)
+        groups = [torch.tensor(v) for _, v in sorted(by_q.items())]
     while state["epoch"] < cfg.max_epochs and state["bad"] < cfg.patience:
         model.train()
-        perm = torch.randperm(n, generator=torch.Generator().manual_seed(cfg.seed * 7919 + state["epoch"])).to(device)
+        gen = torch.Generator().manual_seed(cfg.seed * 7919 + state["epoch"])
+        if cfg.listwise_weight:
+            batches = [(i.to(device), g.to(device)) for i, g in _question_batches(groups, bs, gen)]
+        else:
+            perm = torch.randperm(n, generator=gen).to(device)
+            batches = [(perm[b * bs:(b + 1) * bs], None) for b in range(math.ceil(n / bs))]
         total = 0.0
-        for b in range(math.ceil(n / bs)):
-            idx = perm[b * bs:(b + 1) * bs]
-            logit = model(tr[0][idx], tr[1][idx], tr[2][idx], tr[3][idx], tr[4][idx])
+        for idx, g in batches:
+            t = tr[2][idx]
+            if cfg.text_dropout and feat.text_dim:  # caption dropout on the OCR-text part (coverage features stay)
+                keep = (torch.rand(t.shape[:2], device=t.device) >= cfg.text_dropout).to(t.dtype).unsqueeze(-1)
+                t = torch.cat([t[..., :feat.text_dim] * keep, t[..., feat.text_dim:]], dim=-1)
+            logit = model(tr[0][idx], tr[1][idx], t, tr[3][idx], tr[4][idx])
             loss = (F.binary_cross_entropy_with_logits(logit, y[idx], reduction="none") * w[idx]).sum() / w[idx].sum()
+            if g is not None:
+                loss = loss + cfg.listwise_weight * listwise_loss(logit, y[idx], g)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             if cfg.grad_clip:
@@ -350,9 +423,9 @@ def train_set_model(feat: SetFeaturizer, rows: dict, qtext: dict, cfg: SetTrainC
             opt.step()
             total += float(loss.detach())
         m = pair_metrics(dv[5].cpu().numpy(), sigmoid(_logits(model, dv)), 0.5)
-        state["history"].append({"epoch": state["epoch"], "loss": total / math.ceil(n / bs),
+        state["history"].append({"epoch": state["epoch"], "loss": total / len(batches),
                                  "dev_auprc": m["auprc"], "dev_auroc": m["auroc"]})
-        log(f"epoch {state['epoch']:3d} loss {total / math.ceil(n / bs):.4f} dev AUPRC {m['auprc']:.4f} "
+        log(f"epoch {state['epoch']:3d} loss {total / len(batches):.4f} dev AUPRC {m['auprc']:.4f} "
             f"AUROC {m['auroc']:.4f}")
         if (m["auprc"] or 0) > state["best"] + 1e-4:
             state.update(best=m["auprc"], best_epoch=state["epoch"], bad=0,

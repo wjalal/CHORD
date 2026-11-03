@@ -298,9 +298,22 @@ def cmd_train_set(args) -> int:
                          lr=args.lr, patience=args.patience, grad_clip=args.grad_clip,
                          coverage=args.coverage_ocr is not None, pool_sets=args.pool_sets,
                          pool_k=args.pool_k, exclude_lineage_prefix=args.exclude_lineage_prefix,
-                         keep_lineages=args.keep_lineages)
+                         keep_lineages=args.keep_lineages, listwise_weight=args.listwise_weight,
+                         topk_sets=args.topk_sets, text_dropout=args.text_dropout)
     return run_train_set(dr, args.dataset, args.index, args.output_dir, args.owner, cfg,
                          device=args.device, coverage_ocr_rel=args.coverage_ocr)
+
+
+def cmd_train_set_rl(args) -> int:
+    dr = _open(args)
+    from chord.compatibility.set_rl import SetRLConfig
+    from chord.jobs import run_train_set_rl
+
+    cfg = SetRLConfig(group=args.group, lr=args.lr, kl=args.kl, size_penalty=args.size_penalty,
+                      max_epochs=args.max_epochs, patience=args.patience, seed=args.seed,
+                      change_charts=args.change_charts)
+    return run_train_set_rl(dr, args.dataset, args.init_model, args.output_dir, args.owner, cfg,
+                            derender_rel=args.derender, answer_ocr_rel=args.ocr, device=args.device)
 
 
 def cmd_llm_select(args) -> int:
@@ -667,8 +680,33 @@ def build_parser() -> argparse.ArgumentParser:
                    help="drop train-split lineages with this prefix (e.g. owidg_: zero-shot on a held-out source)")
     s.add_argument("--keep-lineages", type=int, default=0,
                    help="with --exclude-lineage-prefix: keep this many of those lineages (few-shot curve)")
+    s.add_argument("--listwise-weight", type=float, default=0.0,
+                   help="main.tex Stage B: add a per-question listwise loss (valid sets above all candidates)")
+    s.add_argument("--topk-sets", action="store_true",
+                   help="add each question's relevance-only top-2 / top-3 pool sets as labelled candidates")
+    s.add_argument("--text-dropout", type=float, default=0.0,
+                   help="caption dropout: zero each chart's OCR-text embedding with this probability in training")
     s.add_argument("--device", default="auto")
     s.set_defaults(fn=cmd_train_set)
+
+    s = sub.add_parser("train-set-rl", help="Stage C: GRPO of a set model with a frozen-reader answer reward")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--init-model", required=True, help="Stage B set model run (its candidates and features)")
+    s.add_argument("--derender", required=True, help="derender run: the frozen reader's tables")
+    s.add_argument("--ocr", default=None, help="ocr run for the reader (default: the init model's coverage OCR)")
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--seed", type=int, default=42)
+    s.add_argument("--group", type=int, default=16)
+    s.add_argument("--lr", type=float, default=5e-5)
+    s.add_argument("--kl", type=float, default=0.05)
+    s.add_argument("--size-penalty", type=float, default=0.1)
+    s.add_argument("--max-epochs", type=int, default=12)
+    s.add_argument("--patience", type=int, default=3)
+    s.add_argument("--change-charts", action="store_true", help="reader's post-hoc OWID 'Change in' reading")
+    s.add_argument("--device", default="auto")
+    s.set_defaults(fn=cmd_train_set_rl)
 
     s = sub.add_parser("evaluate-sets", help="Stage B: adaptive-size (2-3) evidence-set selection")
     _add_storage(s)

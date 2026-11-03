@@ -116,6 +116,37 @@ for _sec, _run, _a, _t, _learned in _ONE_RUN:
     CASCADES[_sec] = ((_run, f"{_a}derender_join_vlmtable7b_{_t}"),
                       (_run, f"{_a}derender_join_vlmtable7b_{_t}_llmparse_vlmschema"),
                       [(_run, _a + m, label) for m, label in _learned])
+# Frozen pipeline (sg010: 32B schema reader + LoRA y-axis, LoRA tables in the join) and T4a x paraphrase (sg027),
+# with the joins from those runs.
+for _sec, _run, _tab, _base in [
+        ("Frozen pipeline: clean v1 bridge", "evalsets_frozen_bridge_k50", "loratable7b_owidg_zs_bridge",
+         ("evalsets_hyvlm_bridge_k50", "learned_setcovpool_so400m_ocr_bridge_s")),
+        ("Frozen pipeline: clean OWID bridge", "evalsets_frozen_pubbridge_k40", "loratable7b_owidg_zs_pubbridge",
+         ("evalsets_hyvlm_pubbridge_k40", "learned_setcovpool_so400m_ocr_pubbridge_s")),
+        ("Frozen pipeline: T4a B", "evalsets_t4a_owidgb_frozen_k40", "loratable7b_owidg_zs_owidgb",
+         ("evalsets_t4a_owidgb_zs_k40", "learned_setcovpool_so400m_ocr_owidgb_zs_s")),
+        ("T4a x paraphrase B, 7B reader", "evalsets_t4a_para_vlmcascade_k40", "vlmtable7b_owidgb",
+         ("evalsets_t4a_para_vlmcascade_k40", "learned_setcovpool_so400m_ocr_owidgb_zs_s")),
+        ("T4a x paraphrase B, 32B reader", "evalsets_t4a_para_vlm32cascade_k40", "vlmtable7b_owidgb",
+         ("evalsets_t4a_para_vlm32cascade_k40", "learned_setcovpool_so400m_ocr_owidgb_zs_s")),
+        ("Frozen pipeline: T4a x paraphrase B", "evalsets_t4a_para_frozen_k40", "loratable7b_owidg_zs_owidgb",
+         ("evalsets_t4a_para_frozen_k40", "learned_setcovpool_so400m_ocr_owidgb_zs_s"))]:
+    CASCADES[_sec] = ((_run, f"derender_join_{_tab}"), (_run, f"derender_join_{_tab}_llmparse_vlmschema"),
+                      [(*_base, "pool-negative set" + (", zero-shot" if "owidgb" in _base[1] else ""))])
+# Stage B training blueprint (sg045, lane SB): the pool-negative set recipe plus a listwise loss with the
+# relevance-only top-2 / top-3 sets (lw), caption dropout on the OCR-text embedding (cd), or both (lwcd).
+_SB = [("lw", "listwise"), ("cd", "caption dropout"), ("lwcd", "listwise + caption dropout")]
+for _run, _t, _secs in [
+        ("evalsets_sb_owidgb_zs_k40", "owidgb_zs", ["T4a Stage B (k = 40)", "32B reader: T4a B", "Frozen pipeline: T4a B"]),
+        ("evalsets_sb_owidgb_zs_para_k40", "owidgb_zs", ["T4a x paraphrase B, 7B reader", "T4a x paraphrase B, 32B reader",
+                                                         "Frozen pipeline: T4a x paraphrase B"]),
+        ("evalsets_sb_bridge_k50", "bridge", ["Clean v1 bridge (B, k = 50)", "32B reader: clean v1 bridge",
+                                              "Frozen pipeline: clean v1 bridge"]),
+        ("evalsets_sb_pubbridge_k40", "pubbridge", ["Clean OWID bridge (B, k = 40)", "32B reader: clean OWID bridge",
+                                                    "Frozen pipeline: clean OWID bridge"])]:
+    for _sec in _secs:
+        CASCADES[_sec][2].extend((_run, f"learned_set{v}_so400m_ocr_{_t}_s", f"{label} set" +
+                                  (", zero-shot" if _t.endswith("_zs") else "")) for v, label in _SB)
 
 def _jsonl(path: Path) -> dict:
     return {r["question_id"]: r for r in map(json.loads, path.read_text().splitlines())}
