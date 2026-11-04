@@ -1,0 +1,414 @@
+% CHORD progress report (November 2026). Same format as main.tex (the research proposal).
+% Self-contained: figures are drawn in TikZ and references are embedded in this file.
+% Compile with: pdflatex progress_report.tex (twice).
+\documentclass[11pt,letterpaper]{article}
+\usepackage[top=.82in,bottom=.82in,left=.83in,right=.83in,headheight=14pt,headsep=.20in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{newtxtext,newtxmath}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{placeins}
+\usepackage{needspace}
+\usepackage{fancyhdr}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xurl}
+\usepackage{hyperref}
+
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,shapes.geometric,decorations.pathreplacing}
+\definecolor{ChordInk}{HTML}{243C52}
+\definecolor{ChordTeal}{HTML}{216C70}
+\definecolor{ChordAmber}{HTML}{946328}
+\definecolor{ChordLight}{HTML}{F1F5F7}
+\definecolor{ChordSoft}{HTML}{EEF5F3}
+\definecolor{ChordWarm}{HTML}{FAF4EB}
+\definecolor{ChordGray}{HTML}{5C6770}
+\tikzset{
+  chordbox/.style={draw=ChordInk!65, fill=white, rounded corners=2pt,
+    line width=.65pt, align=center, font=\sffamily\fontsize{9}{11}\selectfont, inner sep=6pt},
+  chordarrow/.style={-{Latex[length=2.2mm]}, draw=ChordInk, line width=.8pt},
+  chordoptional/.style={chordarrow, dashed, draw=ChordGray},
+  chordlabel/.style={font=\sffamily\fontsize{8}{9.5}\selectfont, text=ChordGray, align=center},
+  chordband/.style={draw=ChordInk!15, fill=ChordLight, rounded corners=3pt, line width=.5pt}
+}
+
+\hypersetup{colorlinks=true,linkcolor=ChordInk,citecolor=ChordTeal,urlcolor=ChordTeal,
+  pdftitle={CHORD: Composable Multi-Chart Retrieval. Progress Report},pdfauthor={Sachin Deb},
+  pdfsubject={Progress report}}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\sffamily CHORD: COMPOSABLE MULTI-CHART RETRIEVAL}
+\fancyhead[R]{\footnotesize\sffamily PROGRESS REPORT}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{.3pt}
+\setlength{\parindent}{1.15em}
+\setlength{\parskip}{3pt}
+\linespread{1.035}
+\setlength{\emergencystretch}{2em}
+\captionsetup{font=small,labelfont=bf,labelsep=period,skip=7pt}
+\setlength{\textfloatsep}{15pt plus 2pt minus 2pt}
+\setlength{\intextsep}{14pt plus 2pt minus 2pt}
+\renewcommand{\topfraction}{.88}
+\renewcommand{\bottomfraction}{.8}
+\renewcommand{\textfraction}{.1}
+\renewcommand{\floatpagefraction}{.75}
+\setcounter{topnumber}{3}
+\setcounter{totalnumber}{4}
+\setlist{nosep,leftmargin=*}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{R}{>{\raggedleft\arraybackslash}X}
+\newcommand{\chord}{\textsc{Chord}}
+\newcommand{\chartlake}{\textsc{ChartLake}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\smalltable}{\small\renewcommand{\arraystretch}{1.18}\setlength{\tabcolsep}{5pt}}
+\begin{document}
+\thispagestyle{empty}
+\begin{center}
+  {\small\sffamily\scshape Progress Report}\par
+  \vspace{9pt}
+  {\LARGE\bfseries CHORD: Composable Multi-Chart Retrieval}\par
+  \vspace{9pt}
+  {\large Sachin Deb, Wasif Jalal, S M Nayeemul Islam, Mohammad Dalwai}\par
+  \vspace{4pt}
+  {\normalsize November 3, 2026}
+\end{center}
+\vspace{6pt}
+\begin{abstract}
+Many questions about published statistics can only be answered by combining several charts, for example a chart of women's unemployment and a chart of men's unemployment. A search system that returns the charts most similar to the question does not guarantee that the returned charts can be combined: one may cover different years, a different set of countries, a different unit, or values rescaled relative to a base year. This report describes progress on \emph{composable multi-chart retrieval}, the task of selecting a small set of charts whose underlying data jointly support the operation a question requires. We built a benchmark in which every chart is rendered from a known data table, so that whether a set of charts can answer a question is decided exactly by executing the question on the hidden data. The benchmark deliberately includes look-alike charts that differ from a correct chart in a single property. On synthetic World Bank charts, selection by similarity alone succeeds on 18--29\% of questions, while a learned model of chart-to-chart compatibility succeeds on 89--92\%, also for a measure it never saw in training. However, a strong alternative that first converts each chart image into a table and then matches tables with hand-written rules succeeds on nearly all questions, so the synthetic benchmark alone does not favour learning. We therefore added stress tests that break the assumptions of that alternative: reworded questions, charts drawn by a real publisher's software, and both together. Under these conditions the rule-based alternative fails (31--37\% success), whereas the learned compatibility model transfers without any examples from the new publisher (90--93\% on two-chart questions), but not for three-chart questions. The most robust system found so far combines explicit extraction with learned components: image-reading models adapted to the chart conventions using only synthetic training data, a learned compatibility model as a fallback when extraction finds nothing usable, and a selection rule that tries the most precise component first. This system reaches the best achievable result, or comes within 0.002 of it, on every condition measured except two: three-chart questions on the real publisher's charts (98.6\% against a ceiling of 100\%) and the same questions reworded (92.3\% against 95.5\%). We report negative results alongside positive ones and close with the remaining open questions, chief among them a human-annotated set of charts collected from real documents.
+\end{abstract}
+\vspace{3pt}
+
+\section{The Problem in Plain Terms}
+
+Consider the question \emph{``In 2020, was unemployment higher among women or among men in Peru?''} A collection of statistical charts may contain one chart of female unemployment and one of male unemployment that together answer it. The same collection may also contain charts that \emph{look} almost identical but cannot be used: a male-unemployment chart that stops in 2018, one that omits Peru, one that shows unemployment as an index relative to 2016 rather than as a percentage, or one that plots total rather than male unemployment. A search engine that ranks charts by their similarity to the question will usually rank these look-alikes as highly as the correct chart, because they share the same title words, colours, and topic. Similarity therefore answers the wrong question: it measures whether a chart is \emph{about} the right thing, not whether a set of charts can be \emph{combined} to compute the answer.
+
+We call a set of charts \emph{composable} for a question when the data shown in the charts, taken together, are sufficient to carry out the question's operation: the charts cover the entities (here, countries) and years the question needs, express quantities in compatible units, and are not transformed in a way that destroys the needed values. The research goal stated in the project proposal is a retrieval system that selects composable evidence sets, together with a benchmark that measures this property directly. This report describes what has been built, how it was evaluated, what was found, and how the findings change the claims the project can make.
+
+\begin{figure}[tbp]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[chordbox,text width=4.3cm,fill=ChordLight] (q) at (0,0)
+    {\textbf{Question}\\``In 2020, was unemployment higher among women or men in Peru?''};
+  \node[chordbox,text width=3.8cm,fill=ChordSoft] (a) at (5.6,1.55) {\textbf{Female unemployment}\\2016--2020, Peru included};
+  \node[chordbox,text width=3.8cm,fill=ChordSoft] (b) at (5.6,0.0) {\textbf{Male unemployment}\\2016--2020, Peru included};
+  \node[chordbox,text width=3.6cm,fill=ChordWarm] (c) at (10.6,1.55) {Male unemployment\\\emph{ends in 2018}};
+  \node[chordbox,text width=3.6cm,fill=ChordWarm] (d) at (10.6,0.0) {Male unemployment\\\emph{index, 2016 = 100}};
+  \node[chordbox,text width=3.6cm,fill=ChordWarm] (e) at (10.6,-1.55) {\emph{Total} unemployment\\2016--2020};
+  \node[chordlabel] at (5.6,-1.55) {composable evidence set:\\the operation can be executed};
+  \node[chordlabel] at (10.6,-2.7) {look-alike variants: similar in topic and\\appearance, but each breaks one requirement};
+  \draw[chordarrow] (q.east) -- (a.west);
+  \draw[chordarrow] (q.east) -- (b.west);
+  \draw[chordoptional] (b.east) -- (c.west);
+  \draw[chordoptional] (b.east) -- (d.west);
+  \draw[chordoptional] (b.east) -- (e.west);
+\end{tikzpicture}
+}
+\caption{The task. A correct answer needs two charts whose data can be combined. Look-alike variants of the second chart (right) are nearly as similar to the question as the correct chart, but each differs in exactly one property that makes the combination invalid for this question.}
+\label{fig:task}
+\end{figure}
+
+\section{Formulation}
+
+\paragraph{Corpus, questions, and evidence sets.} A corpus $\mathcal{C}$ is a large collection of chart images. Each chart $c$ was produced from a hidden data table $T(c)$ with rows of the form (entity, year, value) for one measured quantity, together with properties such as the unit and any transformation applied before plotting (for example, rescaling every series to 100 in its first year, or a logarithmic axis). A question $q$ is generated from an executable program $\pi_q$ (for instance, ``compare the female and the male value for country $e$ in year $y$''), so its reference answer $a_q = \pi_q(\cdot)$ is computed from source data rather than written by hand. A system receives only the question text and the chart images; it never sees $T(c)$ or the program.
+
+\paragraph{Validity.} A set $S \subseteq \mathcal{C}$ is \emph{valid} for $q$ if executing $\pi_q$ on the union of the hidden tables $\{T(c): c\in S\}$ reproduces $a_q$, and $S$ contains no chart whose transformation makes the operation ill-defined (an index rescaled to 100 preserves percentage changes, so it is valid for a trend question, but not for a difference in levels). Because the tables are known, an \emph{oracle} decides validity exactly. The oracle is used only for evaluation and for producing training labels from the training portion of the data; it is never available to a system at test time.
+
+\paragraph{Selection with a budget.} Given $q$, a first-stage search returns a ranked candidate pool $P_q$ of $K$ charts ($K=20$ for two-chart questions and $K=40$--$50$ when three charts may be needed). The system must choose $S \subseteq P_q$ with $|S| \le B$. We study two settings. In the \emph{pair} setting, $B=2$ and every question needs exactly two charts (one per population group). In the \emph{set} setting, the system chooses two or three charts; some questions are deliberately constructed so that the data for one population group exist only as two partial charts (for example, one covering some countries and one covering the rest), so a valid answer requires three charts.
+
+\paragraph{First-stage search.} The candidate pool is produced by purely lexical search, not by semantic similarity. Each chart is represented by a text document: any title or caption published with it, plus a transcript of the text visible in the image (title, axis labels, tick labels, legend entries, and notes), produced by a 3-billion-parameter vision-language model (Qwen2.5-VL-3B) that is asked to copy this text. Documents and questions are lower-cased and split into alphanumeric tokens without stemming or stop-word removal, and charts are ranked by Okapi BM25 (with the standard parameters $k_1=1.5$, $b=0.75$) using the question as the query. Semantic alternatives were evaluated and did not help: frozen image--text embeddings (SigLIP2) ranked candidates at chance level, an embedding retriever fine-tuned on our training questions improved development but not test results, and fusing it with BM25 displaced good keyword candidates. All methods in this report share the same BM25 pools, so differences between methods are differences in selection, not in retrieval.
+
+\paragraph{Metric.} The primary measure is the \emph{evidence validity rate}: the fraction of questions for which the selected set is valid in the sense above. We also report \emph{answer accuracy}, obtained by giving the selected charts to a fixed automatic reader that converts each chart image to a table, interprets the question, and executes its operation, and comparing its answer with $a_q$. Answers are of three types: a population group (``women'' or ``men'', from a comparison), a country (from a question such as ``which country had the largest gap''), or a number (for example a difference); a number counts as correct within 2\% of the reference value (and at least 0.1 in absolute terms). Both measures are proportions over test questions, with uncertainty estimated by resampling groups of countries. The best achievable validity rate is bounded by the candidate pool: when no valid set exists among the $K$ candidates, no selector can succeed. We report this \emph{pool ceiling} and the oracle's own result alongside every method. All learned results are means over three training runs with different random seeds; where we give a spread it is the standard deviation or the range over those runs. Test sets contain 66 to 756 questions depending on the condition; differences of a few hundredths are within run-to-run variation on the smaller sets.
+
+\section{The Benchmark}
+
+\paragraph{Source data and rendering.} Charts are rendered from public statistical tables: World Bank development indicators (life expectancy, labour-force participation, and unemployment, each for women, men, and the total population) and Our World in Data (average years of schooling and cardiovascular mortality, by sex). Each chart shows one measure for a group of three countries over 2016--2020. Rendering varies themes, fonts, legend placement, line styles, and tick density, and every chart keeps a private record of exactly which rows it displays.
+
+\paragraph{Look-alike variants.} For every original chart, the generator creates variants that differ in a single property that matters for combination: a shorter time span, one country dropped, values rescaled to an index (first year = 100), a unit conversion (for example, years to months), a different but related definition (total instead of male, or a ``healthy life expectancy'' measure), a logarithmic axis, or a bar chart instead of a line chart. Whether a variant is still usable depends on the question: a logarithmic axis or a bar chart shows the same values and remains valid, while a truncated time span is invalid only if the question needs the missing years. The oracle makes this decision per question.
+
+\paragraph{Splits.} Each group of countries and all of its charts and variants belong to exactly one of the training, development, or test portions, so no test chart or its variants are seen in training. Stronger splits hold out an entire measure (unemployment never appears in training) or an entire publisher (all test charts come from Our World in Data while training uses World Bank data).
+
+\paragraph{Stress tests.} The synthetic charts satisfy, by construction, several conditions that a simple rule-based system could exploit: question wording follows the chart titles, the conventions for marking rescaled values are those of our own renderer, and so on. We therefore built three further test conditions, each keeping exact validity labels:
+\begin{itemize}
+  \item \textbf{Reworded questions.} A language model (Phi-4) paraphrased each test question (for example, ``jobless rate among women'' for ``female unemployment rate''), with a second pass verifying that the meaning was preserved.
+  \item \textbf{Real publisher's charts.} Test charts are images exported by Our World in Data's own charting software, which uses its own conventions (labels at the end of lines instead of a legend box, subtitles and source notes, and relative values titled ``Change in \ldots'' and plotted as the change since the first year). The ground truth is the publisher's own data file for the same chart, and the look-alike variants are produced through the publisher's chart parameters (time window, country selection, logarithmic axis, relative mode, bar chart). Training data remain synthetic World Bank charts on different measures, so this condition tests transfer to an unseen renderer, unseen measures, and an unseen publisher at once.
+  \item \textbf{Real publisher's charts with reworded questions.} Both changes together; this is the closest available proxy for charts and questions found in real documents.
+\end{itemize}
+Table~\ref{tab:data} summarises the main evaluation sets.
+
+\begin{table}[tbp]
+\centering\smalltable
+\begin{tabularx}{\linewidth}{@{}Y r r Y@{}}
+\toprule
+Evaluation set & Charts & Test questions & What it tests \\
+\midrule
+Pilot: life expectancy only & 360 & 66 & Learned compatibility vs.\ similarity under look-alikes \\
+Three World Bank measures & 1{,}080 & 206 & Pair setting, mixed measures \\
+Same, unemployment held out & 1{,}080 & 455 & Transfer to a measure never seen in training \\
+Two- and three-chart questions (World Bank) & 960 and more & 206--334 & Set setting \\
+Publisher held out (Our World in Data, synthetic charts) & about 1{,}400--1{,}600 & 756 & Transfer to a new publisher's data \\
+Real publisher's charts, pair / set & 1{,}072 / 992 & 440 / 440 & New renderer, measures, and publisher \\
+Reworded questions & (as above) & 206--756 & Wording that does not follow the titles \\
+\bottomrule
+\end{tabularx}
+\caption{Evaluation sets. Every set keeps exact validity labels from the hidden source tables. The pair setting allows two charts; the set setting allows two or three, and some of its questions need three.}
+\label{tab:data}
+\end{table}
+
+\section{Methods Compared}
+
+All methods receive the same candidate pools and the same budget, and none sees the hidden tables.
+
+\begin{itemize}
+  \item \textbf{Similarity only.} Take the top-ranked two (or three) charts. A diversity-promoting variant penalises near-duplicates.
+  \item \textbf{Learned compatibility (the proposed approach).} A frozen image encoder (SigLIP2) turns each chart image into a vector, optionally together with a vector for the text that a vision-language model transcribes from the chart. A small neural network takes the vectors of two charts and of the question and predicts whether the pair is composable for that question; a set-level version scores candidate sets of two or three charts, with features describing which countries each chart covers. These models are trained on validity labels produced by the oracle on training questions, and the look-alike variants serve as hard negative examples. At test time the selector enumerates candidate pairs or sets and combines the predicted compatibility with the search ranking.
+  \item \textbf{Extract, then match by rules.} The structured alternative named in the proposal: convert each chart image into a data table with an image-to-table model (DePlot~\cite{deplot} or the vision-language model Qwen2.5-VL), read the population group and the measure from the transcribed title, and accept a set only if hand-written rules confirm that it contains both required groups, the same measure, every needed country and year, and no rescaled series where levels are required. A variant replaces the hand-written question rules with a 7-billion-parameter language model that parses the question into structured requirements.
+  \item \textbf{Chart description by a vision-language model.} Instead of hand-written title rules, a vision-language model is asked four questions about each chart (which population group, whether the axis shows ordinary values or changes relative to a base year, which measure, which years), and the matching rules use these answers. We use 7-billion- and 32-billion-parameter versions.
+  \item \textbf{Language-model reranking.} A 32-billion-parameter vision-language model receives the question and the transcribed text of all candidates and is asked to reason and name the charts to use.
+  \item \textbf{A cascade (developed during this work).} Use the rule-based matcher when it finds a combinable set; otherwise use the vision-language description matcher; when neither finds a combinable set, use the learned compatibility model. The order runs from the most precise component to the most general. The decision to fall back uses only each matcher's own output, never the hidden data.
+\end{itemize}
+
+\section{Results}
+
+\subsection{Similarity alone fails once look-alikes are present; learned compatibility does not}
+
+Table~\ref{tab:pilot} reports the pilot on life-expectancy charts. Selecting the two most similar charts succeeds on 29\% of test questions, whereas the learned compatibility model succeeds on 92\%. Removing the look-alike variants from the training data (keeping everything else) drops the learned model to 43\%: without these hard negatives it learns that every pair on the same topic is compatible. To measure the effect of look-alikes directly, we removed a varying fraction of them from the test corpus. With no look-alikes, similarity alone is competitive (80\%); as they are added, it falls to 29\%, while the learned model stays between 83\% and 97\%. This confirms the first hypothesis of the proposal: relevance and composability diverge sharply in the presence of look-alikes, by far more than the 20-point gap the proposal anticipated.
+
+\begin{table}[tbp]
+\centering\smalltable
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{6.4cm} R R R R@{}}
+\toprule
+& \multicolumn{4}{c}{Share of look-alike variants kept in the test corpus} \\
+\cmidrule(l){2-5}
+Validity rate (pair setting, 66 test questions) & 0\% & 25\% & 50\% & 100\% \\
+\midrule
+Similarity only (two most similar charts) & 0.80 & 0.61 & 0.30 & 0.29 \\
+Similarity with diversity & 0.82 & 0.80 & 0.49 & 0.23 \\
+Learned compatibility & 0.83 & 0.97 & 0.97 & \textbf{0.92} \\
+Oracle (upper bound) & 0.85 & 1.00 & 1.00 & 1.00 \\
+\midrule
+\multicolumn{5}{@{}l}{\emph{Full corpus:} learned model trained without look-alikes as negatives: 0.43} \\
+\bottomrule
+\end{tabularx}
+\caption{Pilot study on life-expectancy charts. Look-alike variants are removed from the test corpus in fixed proportions; correct charts are always kept. Learned rows are means of three training runs.}
+\label{tab:pilot}
+\end{table}
+
+On the larger benchmark with three measures (Table~\ref{tab:main}, left), the learned model reaches 90\% against 25\% for similarity, and on the split where unemployment is never seen during training it reaches 89\% against 18\%: compatibility learned on two measures transfers to a measure with a different unit and value range.
+
+\subsection{A strong structured alternative solves the synthetic benchmark}
+
+The proposal identified \emph{extract, then match by rules} as the most important baseline, and expected it to be competitive on clean synthetic charts. It is more than competitive: it reaches 100\% on the three-measure benchmark, 99.8\% on the held-out measure, and 99.9\% on charts of a held-out publisher, above every learned model (Table~\ref{tab:main}). On two- and three-chart questions it again leads (89--95\% against 83--86\% for the learned set model). The 32-billion-parameter reranker is strong on two-chart questions (89--93\%) but rarely assembles three-chart sets (11--21\%), which is the one place where the learned set model clearly beats it (71--72\%).
+
+The reason is that the synthetic benchmark satisfies, by construction, every assumption the rules rely on: question words match title words, the renderer marks rescaled series in a predictable way, and the image-to-table conversion is accurate on clean charts. This finding motivated the stress tests in the following subsections.
+
+\begin{table}[tbp]
+\centering\smalltable
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{6.4cm} R R R R@{}}
+\toprule
+Validity rate (test) & Three measures & Measure held out & Publisher held out & Two/three-chart questions \\
+\midrule
+Similarity only & 0.25 & 0.18 & 0.37 & 0.33--0.46 \\
+Learned compatibility & 0.90 & 0.89 & 0.61 & 0.83--0.86 \\
+\quad of which three-chart questions & & & & 0.71--0.72 \\
+32B language-model reranker & 0.93 & 0.91 & 0.89 & 0.65--0.71 \\
+\quad of which three-chart questions & & & & 0.11--0.21 \\
+Extract, then match by rules & \textbf{1.00} & \textbf{1.00} & \textbf{1.00} & \textbf{0.89--0.95} \\
+Oracle (upper bound) & 0.96 & 0.94 & 1.00 & 0.93--0.96 \\
+\bottomrule
+\end{tabularx}
+\caption{Synthetic benchmark. ``Oracle'' here selects with oracle compatibility under the same search ranking and budget, so it is not an absolute ceiling; a matcher that also uses table contents can exceed it. Ranges in the last column span three evaluation sets.}
+\label{tab:main}
+\end{table}
+
+\subsection{Stress test 1: reworded questions break question rules, not compatibility}
+
+When the test questions are paraphrased, the rule-based matcher collapses from about 100\% to 36--39\%, because its rules expect the question to repeat the title's words. Replacing the hand-written question rules with a language-model question parser restores it to the pool ceiling (71\% where only 71\% of pools contain a valid pair, and 99.6\% where the ceiling is 99.6\%). Paraphrasing also harms the first-stage keyword search: on one evaluation set, the share of questions whose candidate pool contains any valid pair falls from 100\% to 71\%, which caps every method. The learned pair model is essentially unaffected when given the same candidates as before (89.5\% against 90.3\%), but it remains below the rule matcher equipped with a question parser. Reworded questions therefore break hand-written \emph{question} rules but not explicit extraction as such.
+
+\subsection{Stress test 2: a real publisher's charts break the fixed rules; learned compatibility transfers}
+
+On charts produced by Our World in Data's software (Table~\ref{tab:real}), all rules and prompts were frozen before these charts were built, and a decision rule was fixed in advance: the learned approach would be preferred only if it beat the frozen rule-based matcher by more than the statistical uncertainty. The frozen matcher with a question parser drops to 37\% on pairs and 33\% on sets. The dominant failure is a single convention: this publisher titles relative charts ``Change in \ldots'' and plots the change since the first year, which the rules do not recognise. The learned pair model, trained only on synthetic World Bank charts, reaches 92.5\% without any example of the new publisher, and 96.8\% when ten of the publisher's country groups are added to training. The pre-registered rule is therefore met for pairs. Sets are different: without examples from the publisher, the learned set model collapses (24\%, with large variation across training runs), and it needs roughly fifty labelled questions from the publisher to reach 84\%. A person who inspects the failures and adds one rule for the ``Change in'' convention restores the matcher to 97--99\%, which illustrates the trade-off: extraction is precise but needs a human to adapt it to each new convention.
+
+\begin{table}[tbp]
+\centering\smalltable
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{6.4cm} R R R R@{}}
+\toprule
+& \multicolumn{2}{c}{Real publisher's charts} & \multicolumn{2}{c}{\ldots\ with reworded questions} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Validity rate (440 test questions each) & Pairs & Sets & Pairs & Sets \\
+\midrule
+Similarity only (two charts for pairs, three for sets) & 0.08 & 0.28 & 0.06 & 0.24 \\
+Rule matcher with question parser (frozen) & 0.37 & 0.33 & 0.33 & 0.31 \\
+Vision-language description matcher, 7B & 0.78 & 0.80 & 0.59 & 0.61 \\
+Vision-language description matcher, 32B & 0.93 & 0.96 & 0.89 & 0.91 \\
+Learned compatibility, no examples from the publisher & 0.93 & 0.24 & 0.90 & 0.22--0.27 \\
+Learned compatibility, a few labelled country groups & 0.94--0.97 & 0.47--0.92 & 0.89 & 0.38--0.73 \\
+32B language-model reranker & 0.70 & 0.60 & 0.72 & 0.57 \\
+Cascade with the 7B description matcher & 0.96 & 0.86 & 0.92 & 0.71 \\
+Cascade with the 32B description matcher & \textbf{0.98} & \textbf{0.99} & \textbf{0.93} & \textbf{0.91} \\
+Oracle (upper bound) & 0.98 & 1.00 & 0.93 & 0.95 \\
+\bottomrule
+\end{tabularx}
+\caption{Charts exported by a real publisher's software, with exact ground truth from the publisher's data. Learned models were trained only on synthetic charts of other measures; ``a few labelled country groups'' adds 2--10 of the publisher's groups (roughly 20--110 questions) to training. Cascade rows use the learned model without publisher examples as their fallback.}
+\label{tab:real}
+\end{table}
+
+\subsection{Vision-language chart descriptions help, but larger is not uniformly better}
+
+Asking a vision-language model to describe each chart removes the need for hand-written title rules. The 7-billion-parameter model already recognises every one of the publisher's 48 relative charts in the pair test set. The 32-billion-parameter model is better on the real publisher's charts (93--96\% when used for matching) and survives paraphrase (89--91\%). However, on our own renderer both models misread an axis labelled ``index, 2016 = 100'' as ordinary values: the 7B model recognises only 35 of 120 such charts, and the 32B model only 23. As a result, on our own two- and three-chart questions the description matcher falls to 64--81\%, well below the rule matcher. A larger model does not fix a convention it was never told about.
+
+\subsection{Combining extraction and learning}
+
+The components fail on different questions: extraction is precise where its conventions hold and tends to report ``no combinable set'' where they do not, while the learned compatibility model is less precise but degrades gracefully. The cascade exploits this. With the 32B description matcher, it reaches 98\% on pairs and 99\% on sets of the real publisher's charts, matching the result a person obtained by hand-repairing the rules, without any human diagnosis or any labelled example from the publisher (Table~\ref{tab:real}). Under paraphrase it stays at the oracle on pairs (93\%) and reaches 91\% on sets. Its weakness is that it inherits the description models' misreading of our own index axes.
+
+\subsection{Adapting the readers with synthetic data}
+
+The proposal's central idea is to use the provenance of rendered charts as supervision. Two attempts to do so at the level of the image encoder failed: fine-tuning the encoder on our charts, with or without an extra objective that predicts chart properties, reduced transfer to the real publisher's charts from 92.5\% to 20--43\%. The encoder learns our renderer's appearance instead of the underlying properties.
+
+Applying the same supervision to the \emph{vision-language readers} instead succeeds. We trained a small low-rank adaptation (LoRA) of the 7-billion-parameter model on 612 synthetic training charts, for about seven minutes, to answer the ``ordinary values or changes'' question correctly; the training target is the model's own answer with that one line corrected from the chart's record. The adapted reader recognises all 120 and all 185 index charts in two of our test sets, with no false alarms, and keeps recognising all 48 of the real publisher's relative charts. Its description matcher reaches the oracle on our three-chart questions (94.2\%) and exceeds the rule matcher on the held-out publisher's data (92.7\% against 89.4\%). Three independent training runs give identical selections. The same recipe applied to the image-to-table reader raises the share of values read within 5\% of the truth on our renderer from 80\% to 91\%, and is roughly neutral on the real publisher's charts (84\% to 80\%).
+
+\begin{figure}[tbp]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \node[chordbox,text width=2.8cm,fill=ChordLight] (q) at (0,0.4) {\textbf{Question}\\and candidate charts};
+  \node[chordbox,text width=3.8cm,fill=ChordSoft] (rd) at (4.6,0.4) {\textbf{Chart readers}\\32B description model\\+ adapted 7B axis reading\\+ adapted table reader};
+  \node[chordlabel] at (4.6,-1.25) {adapted with synthetic chart records\\only; no labels from the test publisher};
+  \node[chordbox,text width=3.8cm] (r1) at (9.8,2.5) {\textbf{1. Rule matcher}\\precise, conservative};
+  \node[chordbox,text width=3.8cm] (r2) at (9.8,0.4) {\textbf{2. Description matcher}\\general extraction};
+  \node[chordbox,text width=3.8cm,fill=ChordWarm] (r3) at (9.8,-1.7) {\textbf{3. Learned compatibility}\\trained on synthetic charts};
+  \node[chordbox,text width=2.6cm,fill=ChordLight] (s) at (14.8,0.4) {\textbf{Selected}\\\textbf{evidence set}};
+  \draw[chordarrow] (q.east) -- (rd.west);
+  \draw[chordarrow] (rd.east) -- (r1.west);
+  \draw[chordarrow] (rd.east) -- (r2.west);
+  \draw[chordarrow] (q.south) |- (r3.west);
+  \draw[chordarrow] (r1.east) -- (s.west);
+  \draw[chordarrow] (r2.east) -- (s.west);
+  \draw[chordarrow] (r3.east) -- (s.west);
+  \draw[chordoptional] (r1.south) -- node[chordlabel,right=2pt] {if nothing combinable} (r2.north);
+  \draw[chordoptional] (r2.south) -- node[chordlabel,right=2pt] {if nothing combinable} (r3.north);
+\end{tikzpicture}
+}
+\caption{The candidate system. Readers adapted with synthetic data describe each chart; three selectors are tried in order of precision, and each later one is used only when the earlier ones report that no combinable set exists.}
+\label{fig:system}
+\end{figure}
+
+\subsection{The candidate system}
+
+Figure~\ref{fig:system} shows the system that combines these findings: the 32B description model for population group, measure, and years; the adapted 7B reader for the ``ordinary values or changes'' question; the adapted table reader; and the cascade with the learned compatibility model, trained without any example of the real publisher, as the last resort. Every learned component is trained only on synthetic charts. Table~\ref{tab:final} reports it on every condition measured.
+
+\begin{table}[tbp]
+\centering\smalltable
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{6.2cm} R R R R@{}}
+\toprule
+Condition & Validity rate & Best achievable & Answer accuracy & Answers with reference charts \\
+\midrule
+Our charts, pairs (World Bank / Our World in Data) & 1.000 / 0.999 & 1.000 / 0.999 & 0.762 / 0.721 & 0.762 / 0.728 \\
+Our charts, two/three-chart questions (same two sources) & 0.942 / 0.931 & 0.942 / 0.931 & 0.748 / 0.672 & 0.752 / 0.745 \\
+Real publisher's charts, pairs / sets & 0.981 / 0.986 & 0.982 / 1.000 & 0.657 / 0.726 & 0.693 / 0.698 \\
+Reworded questions, our pairs (same two sources) & 0.714 / 0.996 & 0.714 / 0.996 & 0.453 / 0.621 & 0.641 / 0.619 \\
+Reworded questions, our sets (same two sources) & 0.733 / 0.925 & 0.733 / 0.925 & & \\
+Real publisher's charts, reworded & 0.930 / 0.923 & 0.932 / 0.955 & & \\
+\bottomrule
+\end{tabularx}
+\caption{The candidate system on every condition. Each cell gives two evaluation sets of the same condition, in the order named in the first column (``pairs / sets'' means two-chart questions / questions that may need three charts). \emph{Validity rate}: share of test questions whose selected charts can be combined to compute the answer. \emph{Best achievable}: the oracle's result or, where lower, the share of questions whose candidate pool contains any valid set at all; no selector can exceed it. \emph{Answer accuracy}: share of questions the automatic reader answers correctly from the system's selected charts. \emph{Answers with reference charts}: the same reader given the reference charts instead, which measures the reader's own limit. Empty cells were not measured. Answer accuracies on the real publisher's charts use a reading of ``Change in'' charts that was added after inspecting test answers (see Section~\ref{sec:limits}).}
+\label{tab:final}
+\end{table}
+
+The validity rate equals the best achievable value, or is within 0.002 of it, on every condition except the real publisher's three-chart questions under paraphrase (0.923 against 0.955) and the real publisher's sets (0.986 against 1.000). Once the 32B description model is part of the system, labelled examples from the new publisher no longer change the result.
+
+\subsection{Answer accuracy}
+
+Selecting valid evidence is necessary but not sufficient for a correct answer: validity is a property of the selected charts' underlying data, whereas an answer also requires the reader to extract the numbers from the images and to interpret the question. Answer accuracy with the reference charts themselves is 62--76\%, so the reader, not the selection, is now the main source of error. Table~\ref{tab:types} shows where the reader fails. Comparisons between the two population groups (chance level 50\%) and choices of country (chance level about 33\%) are answered well; numeric answers are not, because each is a difference or ratio of two values read from images, and a reading error of a few percent in either value usually exceeds the 2\% tolerance.
+
+\begin{table}[tbp]
+\centering\smalltable
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{6.4cm} R R R@{}}
+\toprule
+Answer accuracy by answer type & Group (comparison) & Country & Number \\
+\midrule
+\multicolumn{4}{@{}l}{\emph{Our charts, two- and three-chart questions (101 / 53 / 52 questions)}} \\
+\quad Cascade's selection (7B description matcher) & 0.91 & 0.83 & 0.27 \\
+\quad Reference charts & 0.92 & 0.89 & 0.29 \\
+\multicolumn{4}{@{}l}{\emph{Real publisher's charts, three-chart setting (215 / 113 / 112 questions)}} \\
+\quad Cascade's selection (32B description matcher) & 0.87 & 0.80 & 0.31 \\
+\quad Reference charts & 0.92 & 0.83 & 0.14 \\
+\midrule
+Chance level & 0.50 & about 0.33 & --- \\
+\bottomrule
+\end{tabularx}
+\caption{Answer accuracy by answer type, with the adapted table reader (one training run) and, on the real publisher's charts, the corrected reading of ``Change in'' charts. Selections are from the cascade variants named, which differ from the final candidate system only in its adapted readers. Selection quality matters little for the first two types; numeric answers are limited by the precision of reading values from chart images.}
+\label{tab:types}
+\end{table} Two findings concern the reader. First, the original reader could not read the real publisher's ``Change in'' charts at all: it computes a relative change by dividing by the first-year value, which these charts plot as zero. Reading such charts as an index (value plus 100) recovers them; after this correction, answers follow selection quality and the candidate system's answers match the oracle's on three-chart questions (0.726 against 0.707). Second, the adapted table reader raises answer accuracy on our own charts substantially (for example from 0.613 to 0.727 $\pm$ 0.006 for the cascade on three-chart questions, over three training runs), whereas a 4.5 times larger unadapted reader was 0.05--0.08 \emph{worse}. The largest remaining gap is answers to reworded questions on one evaluation set (0.453 against 0.641 with reference charts): the reader interprets the question with fixed wording patterns, which paraphrases defeat, even though the evidence is correctly selected.
+
+\subsection{Negative results}
+
+The following directions were tried and did not help; they are reported because they constrain what the method should look like.
+\begin{itemize}
+  \item \textbf{Training the first-stage search.} Fine-tuning the image--text encoder for retrieval improved development results but not test results (5.8\% of questions with a full valid set in the top 20, as before), and per-country query decomposition lowered the ceiling.
+  \item \textbf{Fine-tuning the image encoder} for compatibility, with or without an auxiliary objective predicting chart properties: transfer to the real publisher dropped from 92.5\% to 20--43\%.
+  \item \textbf{Larger readers without adaptation.} The 32B image-to-table reader answered 0.04--0.08 worse than the 7B reader; the 32B description model misread index axes more often than the 7B model.
+  \item \textbf{Prompt and image-scaling variants} of the table reader, and averaging two readers, did not improve answers consistently.
+  \item \textbf{A second automatically labelled real publisher.} A statistics portal that serves both chart images and data files was integrated, then abandoned before any image was collected, because its published access policy disallows automated retrieval of chart images.
+\end{itemize}
+
+\section{What the Evidence Supports}
+
+The proposal anticipated that the final positioning would follow the evidence: either an effective learned chart-set retriever, or a benchmark and analysis in which a structured extraction baseline is strong. The evidence so far supports a more specific position.
+\begin{enumerate}
+  \item \textbf{The task is real and the benchmark measures it.} Similarity-based retrieval fails once look-alike charts are present (29\% against 92\% for a compatibility-aware selector), and the benchmark decides validity exactly.
+  \item \textbf{Explicit extraction is the strongest single approach when its conventions hold}, and learned compatibility is not necessary on clean synthetic charts.
+  \item \textbf{Learned compatibility is most valuable where extraction is uncertain}: it transfers to an unseen publisher for pairs without examples (92.5\%), and it is the component that resolves the questions on which extraction finds nothing combinable. It does not transfer zero-shot for three-chart sets.
+  \item \textbf{Synthetic provenance is most useful for adapting the readers}, not the image encoder: a few minutes of adaptation removes the systematic misreadings of large frozen models while preserving their general competence.
+\end{enumerate}
+The resulting contribution is a hybrid method, extraction with provenance-adapted readers and a learned compatibility fallback, together with a benchmark whose stress conditions show when each component matters.
+
+\section{Limitations}
+\label{sec:limits}
+
+\begin{itemize}
+  \item \textbf{The real-chart conditions use one publisher and automatically generated questions.} The decisive test, charts and questions collected from real documents and verified by people, has not been carried out.
+  \item \textbf{Some design choices were made after seeing test results}, and are labelled as such: the order of the cascade was chosen after observing where each component fails; the reading of ``Change in'' charts was added after inspecting answers; the vocabulary used to detect population groups was extended (``women'', ``men'') after a first test on the held-out publisher. None of these involved tuning numerical parameters on test data, but they must be fixed in advance for the next evaluation.
+  \item \textbf{Scale.} The benchmark has about one thousand charts per evaluation set, far below the 100,000--500,000 charts envisaged in the proposal, and covers six measures, one chart type family, and a limited set of variant types.
+  \item \textbf{Retrieval.} All methods share a keyword-based first stage, which loses valid candidates for up to 29\% of reworded questions; a stronger visual retriever (for example ColPali~\cite{colpali}) has not yet been evaluated.
+  \item \textbf{Small test sets} for some conditions (66--206 questions) make differences of a few points uncertain; we report run-to-run variation and treat such differences as indicative.
+\end{itemize}
+
+\section{Status and Next Steps}
+
+\paragraph{Completed.} The benchmark generator with exact validity labels; the learned pair and set models; the structured, language-model, and vision-language baselines requested in the proposal; three stress conditions including charts from a real publisher's software; the cascade; reader adaptation from synthetic data; answer-level evaluation; and reproducible scripts that rebuild every table and figure from stored results. All experiments ran on single 80\,GB GPUs in allocations of about 16 hours, rotated among team members.
+
+\paragraph{In progress.} Two components of the proposal have been implemented and trained but not yet evaluated: a set-level ranking objective (Stage B of the proposal), which trains the set model to rank valid sets above every other candidate, including the sets a similarity search would return; and an optional reinforcement-learning stage (Stage C), which tunes the set model with the reader's answer correctness as the reward. Their evaluations were interrupted when a compute allocation ended, and will be rerun.
+
+\paragraph{Next.}
+\begin{enumerate}
+  \item \textbf{Freeze and pre-register the candidate system} (Figure~\ref{fig:system}), including every post-hoc choice listed in Section~\ref{sec:limits}.
+  \item \textbf{Human-verified real-document charts.} Collect 100--150 questions over charts from statistical agencies, international organisations, and openly licensed reports, each with two or three reference charts and two to four hard negatives, verified by a second annotator. This is the test that decides whether conventions in the wild are varied enough for the learned components to matter.
+  \item \textbf{Fix the reader's question interpretation} for reworded questions, using a language-model parse as was done for the matcher.
+  \item \textbf{Broaden the synthetic data}: a second charting library with different conventions, more measures and variant types, and a learned visual retriever.
+  \item \textbf{Report metrics on alignment}, not only validity: whether the system identifies \emph{which} entities and years align, as proposed.
+\end{enumerate}
+
+\FloatBarrier
+\section*{References}
+\addcontentsline{toc}{section}{References}
+\noindent Entries carried over from the proposal reproduce the identifiers supplied there. Model references give the public technical reports.
+
+\begin{thebibliography}{99}
+\small
+\setlength{\bibsep}{6pt plus 1pt minus 1pt}
+\bibitem{deplot}
+\emph{DePlot}.
+Model documentation.
+\url{https://huggingface.co/google/deplot/blob/87a2cc6dcd5335d4fc9c357e93a271fa54792ba4/README.md}.
+\bibitem{colpali}
+\emph{ColPali and ViDoRe}.
+arXiv:2407.01449.
+\url{https://arxiv.org/abs/2407.01449}.
+\end{thebibliography}
+
+\end{document}
