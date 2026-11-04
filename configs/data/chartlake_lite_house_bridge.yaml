@@ -1,0 +1,19 @@
+# Second-renderer track, set setting (the male chart exists only as two country subsets): test charts of the labour-force family are drawn by chord/data/house_renderer.py, whose conventions
+# (titles, labels at line ends, relative charts as "% change from Y" or "Y = 1.00", single-year horizontal bars) no reader
+# or rule was built around. Train/dev: World Bank life expectancy and unemployment by the main renderer, plus 20% of the
+# house-style lineages for few-shot runs; zero-shot models exclude them.
+source: multi
+snapshots: {world_bank: wdi_2026-10-23}
+dataset_name: chartlake_lite_house_bridge
+bridge: true
+indicator_families: [life_expectancy, unemployment, labor_force]
+house_renderer_prefix: wdi_labor_force_
+holdout_family: wdi_labor_force_
+holdout_train_ratio: 0.2
+seed: 42
+n_families: 40
+n_entities: 3
+years: [2016, 2020]
+max_twins_per_chart: null
+themes: [plain, grid, dark, mono]
+holdout_themes: [soft]

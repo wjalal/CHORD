@@ -1,4 +1,4 @@
-# Plan for the next node (updated 2026-10-30 on sg020, job 66964298, account wjalal; previously sg027 / mdalwai)
+# Plan for the next node (updated 2026-11-04 on sg236, job 403402, account mdalwai; previously sg017 / wjalal)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
 to "Round 8". This file covers only what to do next, in order. The status of every item is in the tables below.
@@ -20,7 +20,7 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
    active window's index and fails). Run `squeue -j $SLURM_JOB_ID -o %L` first, and don't start a job that can't
    finish before the allocation ends.
 3. **Sanity checks.**
-   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 184 passed, 2 skipped (sg020, 2026-10-30).
+   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 201 passed, 2 skipped (sg236, 2026-11-04).
    - Run `nvidia-smi`, and check the job's memory limit: `sacct -j $SLURM_JOB_ID --format=ReqMem`. sg008 had
      80 GB, far below the node's 503 GB (see Gotchas).
 4. **Bookkeeping.** `ledger/allocations.jsonl` is absent from this repo copy, so no window's hours have been
@@ -40,6 +40,8 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
 | New §2.1 Derender-then-join | Done (sg016): **solves the synthetic benchmark** (Stage A 0.998–1.000, v1 bridge 0.922 / 3-chart 0.811 vs learned 0.828 / 0.711) | Report "Strong baselines" |
 | New §2.2 LLM listwise reranker | Done (sg016): 7B v1 0.23–0.40; 7B v2 0.66–0.73; **32B v2 0.89–0.93 on Stage A (beats the learned pair)** but 3-chart 0.21 / 0.16 on the v1 / OWID bridges | Report "Strong baselines" |
 | T1 paraphrased questions | Done (sg031): the rule join collapses, but the **7B-parsed join reaches the pool ceiling** (WDI A 0.709 / 0.714, OWID A 0.996, v1 bridge 0.718 / 0.733, OWID bridge 0.886 / 0.925); given clean pools the learned pair models are paraphrase-invariant (WDI A 0.895 vs 0.903) but the set models lose 0.08–0.09 (question-text coverage features); all stay below the parsed join | Report "Track T1" |
+| Visual first stage, answer parse (sg236) | BM25 + ColQwen2 pools, cascade at the ceiling on 10 of 12 sets; LLM question parse for the reader | Report "Extraction with a learned fallback" |
+| Stage B / C of main.tex (sg045, sg236) | Listwise: small gain, 0.716 vs 0.471 at N = 2; caption dropout: none; GRPO: negative | Report, same section |
 | Hybrid: join + learned fallback | Done (sg033, analysis): T4a zero labels A 0.961 / B 0.841–0.864; 2 lineages 0.971 / 0.975 | Report "Extraction with a learned fallback" |
 | Cascade, 32B schema reader (sg015) | Rule → VLM-schema → learned; `--hybrid-cascade`. 7B reader: T4a A 0.961 / B 0.864; 32B reader: **0.982 / 0.986 with any learned model** (learned adds ≤ 0.03); clean bridges 0.922; T1 below the parsed join | Report "Extraction with a learned fallback" |
 | T4a OWID grapher (real renderer) | Done (sg031). Stage A: **zero-shot learned image-only pair 0.925 vs frozen parsed join 0.373** (pre-registered rule: learned wins); small train split 0.968; post-hoc "Change in" rule → join 0.968. Stage B: **zero-shot set model collapses (0.243 ± 0.226; image-only set 0.352 ± 0.066)**, frozen parsed join 0.327, small train split 0.915 (image-only 0.811), post-hoc join 0.986. 32B reranker 0.700 (A) / 0.600, 3-chart 0.124 (B) | Report "Track T4a" |
@@ -87,7 +89,16 @@ main.tex. What main.tex proposes, what exists, and what the evidence says to bui
 | Scale (100k–500k charts), Plotly / Vega-Lite renderers | ~1k charts per dataset, one renderer | Renderer conventions (index axes) drive the extraction failures |
 | Real-harvested track (1–2k human questions) | T4a (automatic GT) only; T4b unstarted | The decisive test of the claim |
 
-**sg010 outcome (read this first).** The candidate frozen pipeline (32B schema reader + LoRA y-axis answer, LoRA
+**sg236 outcome (read this first).** Two open weaknesses closed. (1) Retrieval: BM25 fused with frozen ColQwen2 lifts the pool
+ceiling (T1 WDI A 0.714 → 1.000, T1 v1 bridge 0.733 → 0.956); the candidate pipeline's cascade reaches the ceiling on 10 of 12
+sets. (2) Answers under paraphrase: an LLM question parse for the reader (dev: operation 1.000, program 0.985); with both fixes T1
+WDI A answers go 0.453 → 0.762 (gold 0.748). Stage B / C of main.tex were evaluated: listwise helps a little, caption dropout does not,
+GRPO does not help. Freeze for T4b: fused pools, 32B schema + LoRA y-axis, LoRA tables, cascade, LLM question parse.
+Second-renderer track (`chord/data/house_renderer.py`, zero-shot): cascade within 0.015 of the ceiling on fused pools, while the learned
+pair model alone falls to 0.415 (0.925 on OWID's charts), so its zero-shot transfer is renderer-specific, not general. The
+progress report (`reports/progress_report.tex`, dated Nov 3) predates all of this.
+
+**sg010 outcome.** The candidate frozen pipeline (32B schema reader + LoRA y-axis answer, LoRA
 tables in the join, cascade with the zero-shot learned fallback; trained only on synthetic provenance) reaches the
 oracle or the retrieval-pool ceiling on every track measured: clean Stage A (1.000 / 0.999), clean bridges (0.942 /
 0.931), T4a (0.981 / 0.986, oracle 0.982 / 1.000), T1 (0.714 / 0.996 / 0.733 / 0.925, all ceilings), T4a × paraphrase

@@ -578,7 +578,7 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
                       derender_join: list[str] | None = None, query_runs: list[str] | None = None,
                       pool_dataset: str | None = None, join_parse: str | None = None,
                       join_posthoc_rel: bool = False, join_vlm: tuple[str, str] | None = None,
-                      hybrid_fallback: bool = False, hybrid_cascade: bool = False) -> int:
+                      hybrid_fallback: bool = False, hybrid_cascade: bool = False, ranks_run: str | None = None) -> int:
     """Stage B evaluation on BM25+OCR pools: top-2, top-3, best learned pair, pairwise-mean set
     ablation, learned set model(s), the derender-then-join baseline(s) (one per ``derender_join``
     run) and the oracle set ceiling. Set-model and join beta are tuned on dev.
@@ -617,9 +617,15 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
         dense = CachedEmbeddingRetriever(data_root, dense_rel).fit_or_load(corpus)
         dense.name = f"dense_{Path(dense_rel).name}"
         r = dense if retriever == "dense" else RRFRetriever([r, dense]).fit_or_load(corpus)
+    if retriever in ("ranks", "rrf_ranks"):  # precomputed visual rankings (colqwen-rank), alone or fused with BM25
+        from chord.retrieval.colqwen import PrecomputedRetriever
+        from chord.retrieval.fusion import RRFRetriever
+
+        vis = PrecomputedRetriever(data_root.path(ranks_run) / "ranks.jsonl").fit_or_load(corpus)
+        r = vis if retriever == "ranks" else RRFRetriever([r, vis]).fit_or_load(corpus)
     create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "ocr": ocr_rel, "set_models": set_models,
                                            "pair_model": pair_model, "k": k, "retriever": retriever,
-                                           "dense_index": dense_rel, "dense_extra": dense_extra,
+                                           "dense_index": dense_rel, "dense_extra": dense_extra, "ranks_run": ranks_run,
                                            "expand": expand, "derender_join": derender_join or [],
                                            "query_runs": query_runs or [], "pool_dataset": pool_dataset,
                                            "join_parse": join_parse, "join_posthoc_rel": join_posthoc_rel,
@@ -880,9 +886,10 @@ def run_llm_select(data_root: DataRoot, dataset_rel: str, ocr_rel: str, out_rel:
 
 def run_table_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: str, owner: str, *,
                  methods: list[str], derender_rel: str, ocr_rel: str, split: str = "test",
-                 seed: int = 42, change_charts: bool = False) -> int:
+                 seed: int = 42, change_charts: bool = False, answer_parse: str | None = None) -> int:
     """Derender-then-execute reader over each method's selections (CPU; transcripts cached).
-    ``change_charts``: the post-hoc reading of OWID "Change in" charts (``table_reader.CHANGE_CHART``)."""
+    ``change_charts``: the post-hoc reading of OWID "Change in" charts (``table_reader.CHANGE_CHART``).
+    ``answer_parse``: an ``answer-parse`` run, whose programs replace the reader's wording patterns."""
     from chord.evaluation.reader import grade
     from chord.evaluation.table_reader import answer
     from chord.evaluation.uncertainty import group_bootstrap, paired_group_bootstrap
@@ -906,13 +913,17 @@ def run_table_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: 
     sels["gold_evidence"] = {q.question_id: q.gold_chart_ids for q in qs}
     create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "eval": eval_rel, "split": split,
                                            "methods": list(sels), "derender": derender_rel,
-                                           "ocr": ocr_rel, "change_charts": change_charts}, ds.dataset_hash)
+                                           "ocr": ocr_rel, "change_charts": change_charts,
+                                           "answer_parse": answer_parse}, ds.dataset_hash)
+    programs = ({r["question"]: r["program"] for r in read_jsonl(data_root.path(f"{answer_parse}/parses.jsonl"))}
+                if answer_parse else {})
     results = {}
     for method, sel in sels.items():
         rows = []
         for q in qs:
             ids = sel.get(q.question_id, [])
-            res = answer(q.question, [tables[c] for c in ids], [texts[c] for c in ids], change_charts=change_charts)
+            res = answer(q.question, [tables[c] for c in ids], [texts[c] for c in ids], change_charts=change_charts,
+                         program=programs.get(q.question))
             g = grade(res["answer"], q, labels) if res["answer"] else {
                 "raw": "", "parsed": None, "correct": False, "correct_lenient": False}
             rows.append({"question_id": q.question_id, "method": method, "answer_type": q.answer_type,
@@ -1035,7 +1046,7 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
                  derender_join: list[str] | None = None, query_runs: list[str] | None = None,
                  pool_dataset: str | None = None, join_parse: str | None = None,
                  join_posthoc_rel: bool = False, join_vlm: tuple[str, str] | None = None,
-                 hybrid_fallback: bool = False, hybrid_cascade: bool = False) -> int:
+                 hybrid_fallback: bool = False, hybrid_cascade: bool = False, ranks_run: str | None = None) -> int:
     from chord.evaluation.run import KS, report_markdown, run_methods
     from chord.retrieval.base import RandomRetriever, retrieve_all
     from chord.retrieval.bm25 import BM25Retriever
@@ -1066,6 +1077,15 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
         if not index_rel:
             raise ValueError("--retriever siglip2 needs --index <encode run dir>")
         r = CachedEmbeddingRetriever(data_root, index_rel)
+    elif retriever in ("ranks", "rrf_ranks"):  # precomputed visual rankings (colqwen-rank), alone or fused with BM25
+        from chord.retrieval.bm25 import OCRBM25Retriever
+        from chord.retrieval.colqwen import PrecomputedRetriever
+        from chord.retrieval.fusion import RRFRetriever
+        from chord.retrieval.ocr_optional import load_ocr
+
+        r = PrecomputedRetriever(data_root.path(ranks_run) / "ranks.jsonl")
+        if retriever == "rrf_ranks":
+            r = RRFRetriever([OCRBM25Retriever(load_ocr(data_root, ocr_rel, full_corpus)), r])
     else:
         raise ValueError(f"unknown retriever {retriever}")
     r.fit_or_load(corpus)
@@ -1075,7 +1095,7 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
               "derender_join": derender_join or [], "query_runs": query_runs or [], "pool_dataset": pool_dataset,
               "join_parse": join_parse, "join_posthoc_rel": join_posthoc_rel,
               "join_vlm": list(join_vlm) if join_vlm else None, "hybrid_fallback": hybrid_fallback,
-              "hybrid_cascade": hybrid_cascade}
+              "hybrid_cascade": hybrid_cascade, "ranks_run": ranks_run}
     pool_q = pool_texts(data_root, ds, pool_dataset)
     create_run(data_root, out_rel, owner, params, ds.dataset_hash, exist_ok=overwrite)
 
@@ -1236,6 +1256,80 @@ def run_encode_queries(data_root: DataRoot, dataset_rel: str, index_rel: str, ou
     record = write_query_run(data_root, ds.public_questions(), out_rel, encoder, index_rel)
     finalize_run(data_root, out_rel, "completed", metrics={"n_queries": record["n_queries"]})
     print(json.dumps(record, indent=2))
+    return 0
+
+
+def run_colqwen_rank(data_root: DataRoot, dataset_rel: str, out_rel: str, owner: str, *, model_id: str,
+                     image_run: str | None = None, batch_size: int = 8, depth: int = 200, offline: bool = False) -> int:
+    """Frozen ColQwen2 rankings for every question of a dataset (``chord/retrieval/colqwen.py``). Chart token vectors are
+    stored in the run; ``image_run`` reuses another run's (the paraphrased datasets share their charts)."""
+    import torch
+    from PIL import Image
+
+    from chord.retrieval.colqwen import ColQwenEncoder, load_tokens, maxsim, pad_tokens, save_tokens
+
+    ds = load_dataset(data_root, dataset_rel)
+    corpus = list(ds.store.public_corpus())
+    enc = ColQwenEncoder(model_id, offline=offline)
+    create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "model_id": model_id, "revision": enc.revision,
+                                           "image_run": image_run, "depth": depth}, ds.dataset_hash)
+    t0 = time.perf_counter()
+    if image_run:
+        ids, vectors = load_tokens(data_root.path(image_run) / "image_tokens.npz")
+        if set(ids) != {c.chart_id for c in corpus}:
+            raise ValueError(f"{image_run} encoded a different corpus")
+    else:
+        ids, vectors = [], []
+        for b in range(0, len(corpus), batch_size):
+            part = corpus[b:b + batch_size]
+            imgs = []
+            for c in part:
+                with Image.open(data_root.path(ds.store.chart(c.chart_id).image_path)) as im:
+                    imgs.append(im.convert("RGB"))
+            vectors += enc.images(imgs)
+            ids += [c.chart_id for c in part]
+            if b % (20 * batch_size) == 0:
+                print(f"images {b + len(part)}/{len(corpus)} ({time.perf_counter() - t0:.0f}s)", flush=True)
+        save_tokens(data_root.path(out_rel) / "image_tokens.npz", ids, vectors)
+    images, mask = pad_tokens(vectors)
+    images, mask = images.to("cuda"), mask.to("cuda")
+    t1 = time.perf_counter()
+    texts = sorted({q.question for q in ds.questions})
+    rows = []
+    for b in range(0, len(texts), 32):
+        part = texts[b:b + 32]
+        for text, qv in zip(part, enc.queries(part)):
+            scores = maxsim(qv.to("cuda"), images, mask).float().cpu()
+            top = torch.topk(scores, min(depth, len(ids)))
+            rows.append({"question": text, "ranking": [[ids[i], round(float(s), 4)] for s, i in zip(top.values, top.indices)]})
+    write_jsonl(data_root.path(out_rel) / "ranks.jsonl", rows)
+    finalize_run(data_root, out_rel, "completed", metrics={"n_charts": len(ids), "n_questions": len(rows),
+                                                           "image_seconds": round(t1 - t0, 1),
+                                                           "query_seconds": round(time.perf_counter() - t1, 1)})
+    print(f"{len(rows)} questions ranked over {len(ids)} charts", flush=True)
+    return 0
+
+
+def run_answer_parse(data_root: DataRoot, dataset_rel: str, out_rel: str, owner: str, *, model_id: str,
+                     splits: list[str], batch_tokens: int = 32768, offline: bool = False) -> int:
+    """LLM question parses for the answer reader (``chord/evaluation/answer_parse.py``), per question text."""
+    from chord.evaluation.answer_parse import PROMPT_HASH, build_prompt, parse_reply
+    from chord.selection.llm_rerank import LLMListwiseSelector
+
+    ds = load_dataset(data_root, dataset_rel)
+    qs = sorted({q.question: q for q in ds.questions if q.split in splits}.values(), key=lambda q: q.question_id)
+    llm = LLMListwiseSelector(model_id, offline=offline, version="v1")
+    llm.max_new_tokens = 48
+    create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "splits": splits, "model_id": model_id,
+                                           "revision": llm.revision, "prompt_hash": PROMPT_HASH, "max_new_tokens": 48,
+                                           "decoding": "greedy"}, ds.dataset_hash)
+    replies = llm.generate([build_prompt(q.to_public()) for q in qs], batch_tokens=batch_tokens)
+    rows = [{"question_id": q.question_id, "split": q.split, "question": q.question, "reply": r,
+             "program": parse_reply(r, q.question)} for q, r in zip(qs, replies)]
+    write_jsonl(data_root.path(f"{out_rel}/parses.jsonl"), rows)
+    n_ok = sum(r["program"] is not None for r in rows)
+    finalize_run(data_root, out_rel, "completed", metrics={"n_questions": len(rows), "n_parsed": n_ok})
+    print(f"{n_ok}/{len(rows)} parsed", flush=True)
     return 0
 
 

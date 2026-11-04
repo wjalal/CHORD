@@ -770,6 +770,85 @@ rows).**
     0.680 / 0.700. **Three seeds (42 / 43 / 44), mean ± std:** clean-bridge cascade 0.613 → **0.727 ± 0.006** and
     0.633 → **0.682 ± 0.004**, gold evidence 0.718 → 0.764 ± 0.016 and 0.667 → 0.747 ± 0.015; T4a gold 0.659 →
     0.694 ± 0.015 (A) and 0.680 → 0.699 ± 0.001 (B), T4a B cascade (N = 2) 0.645 → 0.663 ± 0.020.
+  - **A visual first stage removes the retrieval limit** (sg236, lanes CQ, CF; `chord/retrieval/colqwen.py`, frozen
+    ColQwen2 `vidore/colqwen2-v1.0-hf`, `colqwen_*`, `*_frozenrrf_*`). Pools are BM25 + OCR fused with ColQwen2 by
+    reciprocal rank (fusion chosen over ColQwen2 alone on dev pool ceilings: 1.000 / 0.995 vs 0.980 / 0.995), same pool
+    sizes. Everything else in the candidate pipeline is unchanged:
+
+    | Test | Pool ceiling, keyword → fused | Cascade, keyword → fused | Top-2 (fused) | Answers (gold evidence) |
+    |---|---|---|---:|---|
+    | Clean WDI v1 A | 1.000 → 1.000 | 1.000 → **1.000** | 0.282 | 0.786 (0.748) |
+    | Clean OWID A | 0.999 → 1.000 | 0.999 → **1.000** | 0.378 | 0.724 (0.728) |
+    | Clean v1 bridge | 0.942 → 0.942 | 0.942 → **0.942** | 0.214 | 0.712 (0.738) |
+    | Clean OWID bridge | 0.931 → 0.967 | 0.931 → **0.967** | 0.344 | 0.698 (0.745) |
+    | T1 WDI v1 A | 0.714 → 1.000 | 0.714 → **1.000** | 0.296 | **0.762** (0.748) |
+    | T1 OWID A | 0.996 → 1.000 | 0.996 → **1.000** | 0.377 | 0.720 (0.728) |
+    | T1 v1 bridge | 0.733 → 0.956 | 0.733 → **0.956** | 0.267 | 0.715 (0.738) |
+    | T1 OWID bridge | 0.925 → 0.950 | 0.925 → **0.950** | 0.324 | 0.690 (0.745) |
+    | T4a A | 0.982 → 1.000 | 0.981 → **1.000** | 0.184 | 0.670 (0.686) |
+    | T4a B | 1.000 → 0.998 | 0.986 → 0.986 | 0.189 | 0.702 (0.691) |
+    | T4a × paraphrase A | 0.934 → 0.998 | 0.930 → **0.998** | 0.236 | 0.693 (0.686) |
+    | T4a × paraphrase B | 0.955 → 1.000 | 0.923 → 0.975 | 0.270 | 0.709 (0.691) |
+
+    The cascade reaches the pool ceiling on 10 of 12 sets. Selectors without compatibility stay low on the new pools
+    (top-2 0.18–0.38), so the pools did not make the task trivial. Answers here use the adapted tables and the LLM question
+    parse below; T4a rows use the change-chart reading. Selection on ColQwen2's own top-2 is 0.364 (T1 WDI A): it finds
+    candidates, not composable sets.
+  - **An LLM question parse for the answer reader** (sg236, lanes AP, AQ; `chord/evaluation/answer_parse.py`,
+    `table-qa --answer-parse`, `apar7b_*`, `tableqaap_*`). The reader's wording patterns misread 75 / 206 (WDI) and
+    236 / 756 (OWID) paraphrased questions; the reference charts answer 0.641 vs 0.762 and 0.619 vs 0.728 for the two
+    wordings. A frozen 7B model now picks the operation from a list (a first prompt that also asked for groups and years
+    parsed about a third of replies; `*_INVALID_promptv1`, never scored on test). Dev check before test: operation 1.000,
+    full program 0.985, against 0.663 / 0.605 for the patterns. Same selections and tables, keyword pools:
+    cascade answers T1 OWID A 0.630 → 0.731, T1 WDI A 0.471 → 0.544 (retrieval-capped), T1 bridges 0.513 → 0.581 and
+    0.568 → 0.661, T4a × paraphrase 0.555 → 0.633 and 0.583 → 0.680. Gold evidence on paraphrases now equals the original
+    wording's. Small cost on original wording, where the patterns were written: WDI A 0.767 → 0.752, v1 bridge
+    0.748 → 0.733, T4a −0.007.
+  - **A second renderer breaks the learned model's transfer, not the pipeline** (sg236, `chord/data/house_renderer.py`, lanes H,
+    HE, HPG, HPE, H3; `*_house*`). Test charts of the labour-force family use a house style no reader, rule or model was built
+    around: reworded titles and measure names, left-aligned title with a subtitle, labels at line ends, no frame, relative charts as
+    "% change from Y" or "Y = 1.00", single-year horizontal bars. Same exact ground truth; 1,080 / 960 charts, 365 test questions
+    each. Readers (LoRA, trained on other measures in the main renderer) and learned models (no house-style lineage) are zero-shot;
+    nothing was tuned on this track.
+
+    | Test strict success | Pool ceiling | Top-2 | Rule join | + question parse | Learned, zero-shot | Candidate join | Cascade | Oracle |
+    |---|---:|---:|---:|---:|---:|---:|---:|---:|
+    | Pairs, keyword pools | 0.792 | 0.258 | 0.258 | 0.745 | 0.137 | 0.781 | 0.781 | 0.622 |
+    | Pairs, fused pools | 0.975 | 0.384 | 0.384 | 0.795 | 0.415 | 0.945 | **0.960** | 0.953 |
+    | Sets, keyword pools | 0.795 | 0.110 | 0.110 | 0.471 | 0.067 | 0.641 | 0.642 | 0.795 |
+    | Sets, fused pools | 0.981 | 0.296 | 0.296 | 0.603 | 0.205 | 0.970 | **0.970** | 0.981 |
+    | Paraphrased pairs, keyword pools | 0.636 | 0.334 | 0.334 | 0.589 | 0.267 | 0.627 | 0.627 | 0.567 |
+    | Paraphrased pairs, fused pools | 0.992 | 0.411 | 0.411 | 0.784 | 0.688 | 0.984 | **0.984** | 0.986 |
+    | Paraphrased sets, keyword pools | 0.751 | 0.192 | 0.192 | 0.504 | 0.106 | 0.748 | 0.748 | 0.751 |
+    | Paraphrased sets, fused pools | 0.981 | 0.373 | 0.373 | 0.584 | 0.352 | 0.970 | **0.970** | 0.981 |
+
+    Reader seed 42. Fused pools over three reader seeds: cascade 0.960 / 0.949 / 0.949 (pairs) and 0.970 / 0.964 / 0.964 (sets), the
+    first track where the LoRA seeds differ. Cascade answers over the same seeds: pairs 0.774 / 0.771 / 0.738 (gold evidence 0.858 /
+    0.847 / 0.808), sets 0.778 / 0.781 / 0.762 (0.844 / 0.841 / 0.811); paraphrased, seed 42: 0.751 / 0.767. 32B reranker, keyword
+    pools: 0.745 (pairs), 0.710 (sets; 2-chart 0.844, 3-chart 0.326); paraphrased pairs 0.611 (83 / 365 fallback replies), paraphrased sets 0.644 (2-chart 0.770, 3-chart 0.284; 48 / 365).
+    The relative charts themselves were easy for every reader (7B 35 / 40, 32B and LoRA 40 / 40, no false alarms), so this
+    track stresses titles and layout rather than axis conventions.
+    - **Correction to the transfer claim.** The zero-shot learned pair model scores 0.925 on OWID's charts but only 0.137–0.415
+      here (0.267–0.688 on paraphrases). "Learned compatibility transfers to an unseen publisher" holds for OWID's renderer; it is
+      not a general property of unseen renderers. Why these differ is not established.
+    - Keyword retrieval is also fragile to renderer style (ceiling 0.79–0.80, 0.64–0.75 paraphrased); the fused pools hold
+      0.975–0.992.
+    - The candidate pipeline, with zero-shot readers, is within 0.015 of the ceiling on all four fused-pool rows. The
+      learned fallback adds at most 0.015 here.
+  - **Stage B training and Stage C** (sachinde sg045 trained; evaluated sg236, lane SBE, `evalsets_sbc_*`). Strict success, 3 seeds:
+
+    | Set model | Clean v1 bridge | Clean OWID bridge | T4a B zero-shot | T4a B, N = 2 |
+    |---|---:|---:|---:|---:|
+    | Pool-negative baseline | 0.828 ± 0.030 | **0.857 ± 0.013** | 0.243 ± 0.226 | 0.471 ± 0.025 |
+    | + listwise loss, relevance-only negatives | **0.851 ± 0.015** | 0.854 ± 0.004 | 0.212 ± 0.058 | **0.716 ± 0.145** |
+    | + caption dropout | 0.835 ± 0.022 | 0.844 ± 0.004 | 0.170 ± 0.090 | 0.480 ± 0.049 |
+    | + both | 0.841 ± 0.012 | 0.850 ± 0.011 | 0.218 ± 0.092 | 0.639 ± 0.126 |
+    | GRPO from the baseline (Stage C) | 0.819 ± 0.028 | 0.850 ± 0.013 | 0.089 ± 0.029 | not trained |
+    | Oracle / top-3 | 0.942 / 0.364 | 0.931 / 0.458 | 1.000 / 0.280 | 1.000 / 0.280 |
+
+    The listwise loss helps on the v1 bridge and most with a few labels (with a large seed spread), and is level on the OWID
+    bridge. Caption dropout does not help. **GRPO does not help and hurts zero-shot** (its dev reward barely moved in
+    training). None lifts zero-shot set transfer on real charts.
   - **Consequence for the method claim:** on T4a the learned component adds at most 0.03 over a zero-shot
     extraction pipeline with a 32B schema reader. Under the pre-registered rule the hybrids still beat the
     *frozen parsed* join (0.373 / 0.327), but a reviewer will compare against this 32B pipeline, and learned

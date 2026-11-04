@@ -545,6 +545,16 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
   `test_parse_deplot_reads_a_single_year_table_under_an_empty_year_header`.
 - **32B table reader on T4a** (sg027, `vlmtable32b_owidg{,b}`, `tableqa32{,cc}_*`): 0.05–0.08 worse answers than 7B
   tables on every method (gold 0.607 vs 0.680 on B). Negative.
+- **ColQwen2 first stage** (sg236; `chord/retrieval/colqwen.py`, `colqwen-rank`, `--retriever ranks|rrf_ranks --ranks-run`,
+  `colqwen_*`, `*_frozenrrf_*`): BM25 + ColQwen2 fusion, candidate pipeline otherwise unchanged. Cascade at the pool ceiling on
+  10 of 12 sets; T1 WDI A 0.714 → 1.000, T1 v1 bridge 0.733 → 0.956; T4a B 0.986 (ceiling 0.998), T4a × para B 0.975 (1.000).
+- **Answer parse** (sg236; `chord/evaluation/answer_parse.py`, `answer-parse`, `table-qa --answer-parse`, `apar7b_*`, `tableqaap_*`).
+  Dev: operation 1.000, program 0.985 (patterns 0.663 / 0.605). With fused pools T1 WDI A answers 0.453 → 0.762 (gold 0.748).
+- **Stage B / C evaluated** (sg236, `evalsets_sbc_*`; code and training sg045): listwise 0.851 vs 0.828 on the v1 bridge, 0.716 vs
+  0.471 at N = 2; caption dropout no gain; GRPO 0.819 / 0.089 (baseline 0.828 / 0.243), negative.
+- **`chord/data/house_renderer.py`** (sg236; `house_renderer_prefix`, configs `chartlake_lite_house{,_bridge}`): a second renderer with
+  its own conventions, 365 test questions per stage, zero-shot. Fused pools, cascade 0.960 / 0.970 (ceiling 0.975 / 0.981), paraphrased
+  0.984 / 0.970; learned pair alone 0.415 (OWID charts 0.925), set 0.205. The learned model's zero-shot transfer is renderer-specific.
 - **`table-qa --change-charts`** (sg027, post hoc; `table_reader.CHANGE_CHART`): reads OWID "Change in" charts as an
   index (value + 100). The frozen reader returned no answer on them (division by the 0 at the start year). T4a
   answers (`tableqacc_*`): 32B cascade 0.673 / 0.705, 7B cascade 0.655 / 0.698 (N = 2), oracle set 0.705, gold

@@ -62,10 +62,12 @@ def _mentioned(question: str, labels) -> list[str]:
     return [lab for lab in labels if lab and lab.lower() in t]
 
 
-def answer(question: str, derendered: list[str], ocr: list[str], change_charts: bool = False) -> dict:
+def answer(question: str, derendered: list[str], ocr: list[str], change_charts: bool = False,
+           program: dict | None = None) -> dict:
     """``derendered``/``ocr``: transcripts of the selected charts, in selection order. ``change_charts``: read
-    OWID "Change in" charts as an index (see :data:`CHANGE_CHART`)."""
-    prog = parse_question(question)
+    OWID "Change in" charts as an index (see :data:`CHANGE_CHART`). ``program``: an already parsed question
+    (``chord/evaluation/answer_parse.py``) instead of the wording patterns of :func:`parse_question`."""
+    prog = program or parse_question(question)
     values = {"female": {}, "male": {}}
     roles = []
     for dt, ot in zip(derendered, ocr):

@@ -137,6 +137,10 @@ def cmd_render(args) -> int:
                                       cfg.get("fred_families"))
             parts.append(s)
             renderers.append(FredRenderer(raw, snaps["fred_graph"]))
+        if cfg.get("house_renderer_prefix"):  # second renderer: its own conventions (see chord/data/house_renderer.py)
+            from chord.data.house_renderer import HouseRenderer
+
+            renderers.append(HouseRenderer(cfg["house_renderer_prefix"]))
         if renderers:
             def renderer(plan):  # each external renderer draws only its own lineages and returns None for the rest
                 for r in renderers:
@@ -225,7 +229,7 @@ def cmd_evaluate(args) -> int:
                         query_runs=args.query_run, pool_dataset=args.pool_dataset,
                         join_parse=args.join_parse, join_posthoc_rel=args.join_posthoc_rel,
                         join_vlm=_join_vlm(args), hybrid_fallback=args.hybrid_fallback,
-                        hybrid_cascade=args.hybrid_cascade)
+                        hybrid_cascade=args.hybrid_cascade, ranks_run=args.ranks_run)
 
 
 def cmd_encode_ocr_text(args) -> int:
@@ -342,6 +346,22 @@ def cmd_encode_queries(args) -> int:
     return run_encode_queries(dr, args.dataset, args.index, args.output_dir, args.owner, offline=args.offline)
 
 
+def cmd_colqwen_rank(args) -> int:
+    dr = _open(args)  # before importing transformers, so HF_HOME points into the data root
+    from chord.jobs import run_colqwen_rank
+
+    return run_colqwen_rank(dr, args.dataset, args.output_dir, args.owner, model_id=args.model_id,
+                            image_run=args.image_run, batch_size=args.batch_size, offline=args.offline)
+
+
+def cmd_answer_parse(args) -> int:
+    dr = _open(args)  # before importing transformers, so HF_HOME points into the data root
+    from chord.jobs import run_answer_parse
+
+    return run_answer_parse(dr, args.dataset, args.output_dir, args.owner, model_id=args.model_id, splits=args.splits,
+                            batch_tokens=args.batch_tokens, offline=args.offline)
+
+
 def cmd_join_parse(args) -> int:
     dr = _open(args)  # before importing transformers, so HF_HOME points into the data root
     from chord.jobs import run_join_parse
@@ -365,7 +385,8 @@ def cmd_evaluate_sets(args) -> int:
                              derender_join=args.derender_join, query_runs=args.query_run,
                              pool_dataset=args.pool_dataset, join_parse=args.join_parse,
                              join_posthoc_rel=args.join_posthoc_rel, join_vlm=_join_vlm(args),
-                             hybrid_fallback=args.hybrid_fallback, hybrid_cascade=args.hybrid_cascade)
+                             hybrid_fallback=args.hybrid_fallback, hybrid_cascade=args.hybrid_cascade,
+                             ranks_run=args.ranks_run)
 
 
 def cmd_train_retriever(args) -> int:
@@ -385,7 +406,7 @@ def cmd_table_qa(args) -> int:
 
     return run_table_qa(dr, args.dataset, args.eval_dir, args.output_dir, args.owner,
                         methods=args.method, derender_rel=args.derender, ocr_rel=args.ocr,
-                        split=args.split, change_charts=args.change_charts)
+                        split=args.split, change_charts=args.change_charts, answer_parse=args.answer_parse)
 
 
 def cmd_train_pair(args) -> int:
@@ -555,7 +576,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_storage(s)
     s.add_argument("--dataset", required=True)
     s.add_argument("--output-dir", required=True)
-    s.add_argument("--retriever", choices=["bm25", "bm25_ocr", "siglip2", "random"], required=True)
+    s.add_argument("--retriever", choices=["bm25", "bm25_ocr", "siglip2", "random", "ranks", "rrf_ranks"], required=True)
+    s.add_argument("--ranks-run", default=None, help="colqwen-rank run for --retriever ranks / rrf_ranks")
     s.add_argument("--index", default=None, help="encode run dir (for --retriever siglip2)")
     s.add_argument("--ocr", default=None, help="ocr run dir (for --retriever bm25_ocr)")
     s.add_argument("--twin-density", type=float, default=1.0,
@@ -722,7 +744,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--expand", default=None,
                    help="SEEDSxPER, e.g. 5x2: add image-neighbours of the top SEEDS candidates")
     s.add_argument("--expand-index", default=None, help="encode run used for neighbour search")
-    s.add_argument("--retriever", choices=["bm25_ocr", "bm25_decomp", "dense", "rrf", "rrf_decomp"],
+    s.add_argument("--ranks-run", default=None, help="colqwen-rank run for --retriever ranks / rrf_ranks")
+    s.add_argument("--retriever", choices=["bm25_ocr", "bm25_decomp", "dense", "rrf", "rrf_decomp", "ranks", "rrf_ranks"],
                    default="bm25_ocr", help="candidate pools: BM25+OCR, per-entity decomposed BM25, a trained "
                    "dense index, or RRF fusion of (decomposed) BM25 with dense")
     s.add_argument("--dense-index", default=None, help="encode run from train-retriever")
@@ -766,6 +789,28 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--batch-size", type=int, default=64)
     s.add_argument("--offline", action="store_true")
     s.set_defaults(fn=cmd_paraphrase)
+
+    s = sub.add_parser("colqwen-rank", help="rank every question's charts with frozen ColQwen2 late interaction")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--model-id", default="vidore/colqwen2-v1.0-hf")
+    s.add_argument("--image-run", default=None, help="reuse this run's chart token vectors (same charts)")
+    s.add_argument("--batch-size", type=int, default=8)
+    s.add_argument("--offline", action="store_true")
+    s.set_defaults(fn=cmd_colqwen_rank)
+
+    s = sub.add_parser("answer-parse", help="LLM question-to-program parses for the answer reader (table-qa --answer-parse)")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--model-id", default="Qwen/Qwen2.5-VL-7B-Instruct")
+    s.add_argument("--splits", nargs="+", default=["dev", "test"])
+    s.add_argument("--batch-tokens", type=int, default=32768)
+    s.add_argument("--offline", action="store_true")
+    s.set_defaults(fn=cmd_answer_parse)
 
     s = sub.add_parser("join-parse", help="LLM question parses (measure, years, change) for --join-parse")
     _add_storage(s)
@@ -834,6 +879,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--split", default="test")
     s.add_argument("--output-dir", required=True)
     s.add_argument("--owner", required=True)
+    s.add_argument("--answer-parse", default=None, help="answer-parse run: its programs replace the wording patterns")
     s.add_argument("--change-charts", action="store_true",
                    help="post hoc: read OWID \"Change in\" charts (percent change since the first year) as an index")
     s.set_defaults(fn=cmd_table_qa)
