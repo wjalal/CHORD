@@ -1,0 +1,20 @@
+# Dense real-chart track, set setting (the male chart exists only as two country subsets): tests main.tex's hypothesis that extraction is less reliable on visually
+# dense charts. OWID's own grapher exports (chord/data/owid_grapher.py) with 8 countries over 10 years (80 values per chart;
+# earlier tracks show 15). Test concepts: labour force participation, survival to 65. Train/dev: World Bank life expectancy and
+# unemployment by our renderer at the same density, plus 20% of the grapher lineages for few-shot runs; zero-shot models exclude them.
+source: multi
+snapshots: {world_bank: wdi_2026-10-23, owid_grapher: owidg_2026-10-26}
+dataset_name: chartlake_lite_dense_bridge
+indicator_families: [life_expectancy, unemployment]
+grapher_families: [labor_force, survival_65]
+grapher_max_families: 16
+holdout_family: owidg_
+holdout_train_ratio: 0.2
+bridge: true
+seed: 42
+n_families: 20
+n_entities: 8
+years: [2011, 2020]
+max_twins_per_chart: null
+themes: [plain, grid, dark, mono]
+holdout_themes: [soft]

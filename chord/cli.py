@@ -272,7 +272,8 @@ def cmd_ocr(args) -> int:
                    batch_size=args.batch_size, shard_size=args.shard_size,
                    max_shards=args.max_shards, offline=args.offline, kind=kind,
                    prompt_variant=getattr(args, "table_prompt", "base"),
-                   image_scale=getattr(args, "image_scale", 1.0))
+                   image_scale=getattr(args, "image_scale", 1.0),
+                   max_new_tokens=getattr(args, "max_new_tokens", None))
 
 
 def cmd_derender_merge(args) -> int:
@@ -651,6 +652,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="vlm_table: a Qwen2.5-VL prompted for the same linearized table; vlm_schema: the chart's "
                    "group, absolute / relative, measure and years (join baseline, --join-vlm-schema)")
     s.add_argument("--model-id", default=None, help="default: google/deplot or Qwen2.5-VL-7B (vlm_table)")
+    s.add_argument("--max-new-tokens", type=int, default=None, help="reply budget (default: the reader's own, 384 for tables)")
     s.add_argument("--table-prompt", choices=["base", "precise"], default="base",
                    help="vlm_table only: 'precise' adds gridline / log-axis / grouped-bar reading instructions")
     s.add_argument("--image-scale", type=float, default=1.0, help="vlm_table only: resize charts before reading")

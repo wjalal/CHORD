@@ -835,6 +835,45 @@ rows).**
       0.975–0.992.
     - The candidate pipeline, with zero-shot readers, is within 0.015 of the ceiling on all four fused-pool rows. The
       learned fallback adds at most 0.015 here.
+  - **Dense charts: selection holds, reading is lower** (sg025, lanes DR, D, DE, `*_dense*`). main.tex's hypothesis that extraction is less
+    reliable on visually dense charts, tested on OWID's own exports with 8 countries over 10 years (80 values per chart; earlier tracks
+    15), 679 test questions per stage, concepts labour force and survival to 65. Fixed before any result: readers and models
+    unchanged (LoRA readers from 3-country, 5-year charts of our renderer; no OWID lineage in zero-shot training), table budget 768
+    tokens (size-based), a learned-side claim must beat the candidate pipeline by more than the CI.
+
+    | Test strict success | Pairs, keyword | Pairs, fused | Sets, keyword | Sets, fused |
+    |---|---:|---:|---:|---:|
+    | Pool ceiling | 0.982 | 0.999 | 1.000 | 1.000 |
+    | Oracle | 0.982 | 0.999 | 1.000 | 1.000 |
+    | Top-2 (top-3 on sets) | 0.152 | 0.181 | 0.455 | 0.480 |
+    | Rule join (frozen) | 0.486 | 0.532 | 0.499 | 0.502 |
+    | Rule join + question parse (frozen) | 0.465 | 0.457 | 0.440 | 0.439 |
+    | Learned, zero-shot | 0.920 | 0.973 | 0.161 | 0.186 |
+    | Learned, N = 2 | 0.953 | 0.976 | 0.540 | 0.565 |
+    | Candidate join (32B schema + LoRA) | 0.972 | 0.990 | 0.963 | 0.965 |
+    | **Cascade, zero-shot fallback** | 0.980 | **0.996** | 0.963 | **0.964** |
+    | Cascade, N = 2 fallback | 0.980 | 0.996 | 0.983 | 0.988 |
+
+    | Answers correct, fused pools (adapted / unadapted 7B tables) | Pairs | Sets |
+    |---|---:|---:|
+    | Reference charts | 0.551 / 0.485 | 0.568 / 0.508 |
+    | Cascade, zero-shot fallback | 0.548 / 0.477 | 0.582 / 0.487 |
+    | Learned, zero-shot | 0.524 / 0.479 | 0.160 / 0.128 |
+
+    - Selection does not degrade with density on this track (26 test lineages, two concepts). Why is not tested; the selectors use titles, legend
+      names and years, which may be why crowded lines do not matter. Answers are lower: reference charts answer 0.551 / 0.568, against 0.686 / 0.691
+      on T4a's 15-value OWID charts. This is consistent with the hypothesis for reading values, but the comparison is between tracks, not
+      controlled: the concepts and question mix also differ, so the drop is not attributable to density alone.
+    - The pre-registered learned-side bar is not cleared, narrowly. On sets the cascade with an N = 2 fallback scores 0.988 (seeds 0.981 / 0.991 /
+      0.993) against the candidate join's 0.965 [0.937, 0.988]: at the upper CI bound, not above it, though better on all three seeds and on
+      keyword pools too (0.983 vs 0.963). It needs two labelled lineages. The zero-shot fallback adds nothing on sets (0.964). The learned pair model
+      alone again transfers to OWID's renderer zero-shot (0.973, as on T4a, unlike the second renderer's 0.415); set models again collapse without labels (0.186).
+    - The adapted table reader, trained only on 15-value charts, still helps (+0.07 to +0.09 answers on fused pools).
+    - 32B listwise reranker (keyword pools): pairs 0.760 (92/679 fallbacks); sets 0.624 (2-chart 0.694, 3-chart 0.067; 119/679 fallbacks).
+    - Paraphrased pairs, fused pools: ceiling 0.999, oracle 0.982, top-2 0.225, candidate join 0.988, cascade 0.992, learned 0.901 (N = 2: 0.924);
+      answers 0.560 (reference charts 0.551).
+    - All numbers above use the seed-42 readers; learned models are means over three seeds. **Not evaluated, cut off at the end of sg025:** reader seeds 43 / 44
+      (readers built), paraphrased sets (`evalsets_denseb_para_rrf_k40_INVALID_cutoff`), paraphrased keyword pools. Resume with `q_D2R_dense_resume.sh`.
   - **Stage B training and Stage C** (sachinde sg045 trained; evaluated sg236, lane SBE, `evalsets_sbc_*`). Strict success, 3 seeds:
 
     | Set model | Clean v1 bridge | Clean OWID bridge | T4a B zero-shot | T4a B, N = 2 |

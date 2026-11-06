@@ -239,7 +239,7 @@ def run_train_pair(data_root: DataRoot, dataset_rel: str, index_rel: str, run_re
 def run_ocr(data_root: DataRoot, dataset_rel: str, run_rel: str, owner: str, *, model_id: str,
             batch_size: int = 8, shard_size: int = 32, max_shards: int | None = None,
             offline: bool = False, kind: str = "vlm", prompt_variant: str = "base",
-            image_scale: float = 1.0) -> int:
+            image_scale: float = 1.0, max_new_tokens: int | None = None) -> int:
     """``kind="vlm"``: visible-text transcription; ``kind="deplot"`` / ``"vlm_table"``: chart-to-table
     derendering with DePlot or a VLM."""
     from chord.retrieval.ocr_optional import VLMTranscriber, transcribe_corpus
@@ -267,6 +267,8 @@ def run_ocr(data_root: DataRoot, dataset_rel: str, run_rel: str, owner: str, *, 
     t0 = time.perf_counter()
     tr = (VLMTranscriber(model_id, offline=offline, prompt_variant=prompt_variant, image_scale=image_scale)
           if kind == "vlm_table" else VLMTranscriber(model_id, offline=offline))
+    if max_new_tokens:  # larger charts need a larger table budget (recorded in the transcriber info and cache key)
+        tr.max_new_tokens = max_new_tokens
     sampler.sample(event="model_loaded", seconds=round(time.perf_counter() - t0, 2), **tr.info())
     t1 = time.perf_counter()
     status = transcribe_corpus(data_root, corpus, run_rel, tr, shard_size=shard_size,

@@ -146,7 +146,7 @@ def apply(args, dr, ds) -> None:
                 imgs.append(im.convert("RGB"))
         with torch.inference_mode():
             enc = proc(text=[prompt] * len(imgs), images=imgs, padding=True, return_tensors="pt").to("cuda")
-            gen = model.generate(**enc, max_new_tokens=384, do_sample=False)
+            gen = model.generate(**enc, max_new_tokens=args.max_new_tokens, do_sample=False)
         for c, t in zip(part, proc.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)):
             texts["texts"][c]["text"] = t.strip()
     out.mkdir(parents=True)
@@ -179,6 +179,7 @@ def main() -> int:
     t.add_argument("--seed", type=int, default=42)
     a.add_argument("--adapter", required=True)
     a.add_argument("--batch-size", type=int, default=16)
+    a.add_argument("--max-new-tokens", type=int, default=384, help="table budget (larger for charts with more values)")
     args = ap.parse_args()
 
     from chord.data.build import load_dataset

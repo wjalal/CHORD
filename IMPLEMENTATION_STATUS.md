@@ -552,6 +552,11 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
   Dev: operation 1.000, program 0.985 (patterns 0.663 / 0.605). With fused pools T1 WDI A answers 0.453 → 0.762 (gold 0.748).
 - **Stage B / C evaluated** (sg236, `evalsets_sbc_*`; code and training sg045): listwise 0.851 vs 0.828 on the v1 bridge, 0.716 vs
   0.471 at N = 2; caption dropout no gain; GRPO 0.819 / 0.089 (baseline 0.828 / 0.243), negative.
+- **Dense real-chart track** (sg025, `configs/data/chartlake_lite_dense{,_bridge}.yaml`, `derender --max-new-tokens`, `table_lora.py apply
+  --max-new-tokens`; `*_dense*`): OWID exports, 8 countries × 10 years. Fused pools: cascade 0.996 / 0.964 (ceiling 0.999 / 1.000), learned
+  0.973 / 0.186; answers about 0.55–0.58 (reference charts 0.551 / 0.568, vs 0.686 / 0.691 on T4a; between tracks, not controlled). Selection holds, reading is lower.
+  N = 2 fallback on sets 0.988, at the candidate's upper CI bound (0.965 [0.937, 0.988]). 32B reranker 0.760 / 0.624. Paraphrased pairs: cascade 0.992. Seed-42 readers only;
+  reader seeds 43 / 44, paraphrased sets and paraphrased keyword pools were cut off (`q_D2R_dense_resume.sh`).
 - **`chord/data/house_renderer.py`** (sg236; `house_renderer_prefix`, configs `chartlake_lite_house{,_bridge}`): a second renderer with
   its own conventions, 365 test questions per stage, zero-shot. Fused pools, cascade 0.960 / 0.970 (ceiling 0.975 / 0.981), paraphrased
   0.984 / 0.970; learned pair alone 0.415 (OWID charts 0.925), set 0.205. The learned model's zero-shot transfer is renderer-specific.
