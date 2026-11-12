@@ -1,4 +1,4 @@
-# Plan for the next node (updated 2026-11-05 on sg025, job 472985, account wjalal; previously sg236 / mdalwai)
+# Plan for the next node (updated 2026-11-08 on sg040, job 755491, account sislam76; previously sg025 / wjalal)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
 to "Round 8". This file covers only what to do next, in order. The status of every item is in the tables below.
@@ -41,7 +41,9 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
 | New §2.2 LLM listwise reranker | Done (sg016): 7B v1 0.23–0.40; 7B v2 0.66–0.73; **32B v2 0.89–0.93 on Stage A (beats the learned pair)** but 3-chart 0.21 / 0.16 on the v1 / OWID bridges | Report "Strong baselines" |
 | T1 paraphrased questions | Done (sg031): the rule join collapses, but the **7B-parsed join reaches the pool ceiling** (WDI A 0.709 / 0.714, OWID A 0.996, v1 bridge 0.718 / 0.733, OWID bridge 0.886 / 0.925); given clean pools the learned pair models are paraphrase-invariant (WDI A 0.895 vs 0.903) but the set models lose 0.08–0.09 (question-text coverage features); all stay below the parsed join | Report "Track T1" |
 | Visual first stage, answer parse (sg236) | BM25 + ColQwen2 pools, cascade at the ceiling on 10 of 12 sets; LLM question parse for the reader | Report "Extraction with a learned fallback" |
-| Dense real charts (sg025) | OWID, 8 countries × 10 years: fused-pool cascade 0.996 / 0.964 (ceiling 0.999 / 1.000); answers 0.548 / 0.582 (reference 0.551 / 0.568). Reader seeds 43 / 44, paraphrased sets and keyword pools cut off: `q_D2R_dense_resume.sh` | Report "Dense charts" |
+| Dense real charts (sg025, sg040) | OWID, 8 countries × 10 years: fused-pool cascade 0.997 / 0.968 over three reader seeds (ceiling 0.999 / 1.000); answers 0.557 / 0.573 on reference charts. Paraphrased: cascade 0.992 / 0.963 | Report "Dense charts" |
+| Dense value reading (sg040) | LoRA on dense charts 0.545 / 0.579, 32B tables 0.470 / 0.489, 1.5x resolution, 'precise' prompt, direct VLM answering: none beats the 15-value reader (0.557 / 0.573) | Report "Dense value reading" |
+| Second renderer, N = 2 (sg040) | Learned alone 0.415 → 0.770 / 0.205 → 0.775 with two labelled lineages; cascade unchanged 0.964 / 0.970 | Report "Second renderer with two labelled lineages" |
 | Stage B / C of main.tex (sg045, sg236) | Listwise: small gain, 0.716 vs 0.471 at N = 2; caption dropout: none; GRPO: negative | Report, same section |
 | Hybrid: join + learned fallback | Done (sg033, analysis): T4a zero labels A 0.961 / B 0.841–0.864; 2 lineages 0.971 / 0.975 | Report "Extraction with a learned fallback" |
 | Cascade, 32B schema reader (sg015) | Rule → VLM-schema → learned; `--hybrid-cascade`. 7B reader: T4a A 0.961 / B 0.864; 32B reader: **0.982 / 0.986 with any learned model** (learned adds ≤ 0.03); clean bridges 0.922; T1 below the parsed join | Report "Extraction with a learned fallback" |
@@ -90,14 +92,23 @@ main.tex. What main.tex proposes, what exists, and what the evidence says to bui
 | Scale (100k–500k charts), Plotly / Vega-Lite renderers | ~1k charts per dataset; our renderer, OWID's, and a second house renderer (sg236) | Renderer conventions (index axes) drive the extraction failures |
 | Real-harvested track (1–2k human questions) | T4a (automatic GT) only; T4b unstarted | The decisive test of the claim |
 
-**sg025 outcome (read this first): dense real-chart track** (`configs/data/chartlake_lite_dense{,_bridge}.yaml`; lanes DR, D, DE, D2, D2E).
+**sg040 (read this first): dense-chart value reading is not fixed by adaptation or size.** Fixed before any result: a reader must beat the 15-value LoRA
+reader's reference-chart answers (0.551 / 0.568) by more than the CI on both stages. A LoRA table reader trained on dense charts gives 0.545 / 0.579 (3 seeds);
+the 32B as a table reader 0.470 / 0.489. About 60% of cells are read within 5% by every reader. 1.5x resolution (0.480 / 0.524), the 'precise'
+prompt (0.513 / 0.517) and direct VLM answering (32B 0.482 / 0.489) do not either. The 32B reranker on the cascade's fused pools
+(`llm-select --ranks-run`): dense pairs 0.736 vs cascade 0.997. House track with two labelled lineages: learned alone 0.415 → 0.770 (pairs), 0.205 → 0.775
+(sets), cascade unchanged 0.964 / 0.970.
+**First on the next node (GPU):** resume `llm32b_v2_denseb_rrf_k40` (cut off at sg040's end; same command as in `q_LF_llm32b_fused_gpu.sh`, the reply cache
+resumes; about 6 h). The selection side is at the ceiling on every track; value reading on dense charts (about 60% of cells within 5%) is the open
+problem, and no inference-time lever or adaptation tested so far moves it. The sg025 cut-off evaluations finished (lanes R*): three
+reader seeds confirm sg025; paraphrased fused pools keep the ceiling.
+
+**sg025 outcome: dense real-chart track** (`configs/data/chartlake_lite_dense{,_bridge}.yaml`; lanes DR, D, DE, D2, D2E).
 main.tex's hypothesis that extraction is less reliable on visually dense charts, tested on OWID exports with 8 countries × 10 years, with
 the comparison fixed before any result. **Selection holds, reading is lower:** fused pools, seed-42 readers, cascade 0.996 / 0.964 (ceiling 0.999 / 1.000), but answers about 0.55–0.58; reference charts
 0.551 / 0.568 vs 0.686 / 0.691 on T4a (between tracks, concepts differ, so not attributable to density alone). The learned-side bar is narrowly not cleared: N = 2
 fallback on sets 0.988 vs candidate 0.965 [0.937, 0.988], better on all three seeds. Reranker 0.760 / 0.624. Paraphrased pairs: cascade 0.992.
-**First on the next node:** `bash /scratch/wjalal/chord/runs/logs/q_D2R_dense_resume.sh` in a tmux window (CPU; finishes the cut-off evaluations: reader seeds 43 / 44,
-paraphrased sets, paraphrased keyword pools; skips finished runs; each set evaluation takes over 3 h at 12 workers, so split into parallel lanes if time is short and keep ~24
-workers). OWID's robots.txt has no disallow rule (checked 2026-11-05). `reports/progress_report.tex` (dated Nov 3) predates sg236 and sg025.
+(The cut-off evaluations were finished on sg040 by `q_D2R_dense_resume.sh`, split into four lanes.) OWID's robots.txt has no disallow rule (checked 2026-11-05). `reports/progress_report.tex` (dated Nov 3) predates sg236 and sg025.
 
 **sg236 outcome.** Two open weaknesses closed. (1) Retrieval: BM25 fused with frozen ColQwen2 lifts the pool
 ceiling (T1 WDI A 0.714 → 1.000, T1 v1 bridge 0.733 → 0.956); the candidate pipeline's cascade reaches the ceiling on 10 of 12

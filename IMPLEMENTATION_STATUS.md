@@ -556,7 +556,15 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
   --max-new-tokens`; `*_dense*`): OWID exports, 8 countries × 10 years. Fused pools: cascade 0.996 / 0.964 (ceiling 0.999 / 1.000), learned
   0.973 / 0.186; answers about 0.55–0.58 (reference charts 0.551 / 0.568, vs 0.686 / 0.691 on T4a; between tracks, not controlled). Selection holds, reading is lower.
   N = 2 fallback on sets 0.988, at the candidate's upper CI bound (0.965 [0.937, 0.988]). 32B reranker 0.760 / 0.624. Paraphrased pairs: cascade 0.992. Seed-42 readers only;
-  reader seeds 43 / 44, paraphrased sets and paraphrased keyword pools were cut off (`q_D2R_dense_resume.sh`).
+  reader seeds 43 / 44, paraphrased sets and paraphrased keyword pools were cut off and finished on sg040: three reader seeds, cascade 0.997 / 0.968, answers
+  0.557 / 0.573; paraphrased fused pools 0.992 / 0.963 (keyword 0.872 / 0.903).
+- **Dense value reading** (sg040; `loratabledense7b_r*`, `vlmtable32b_*`): a LoRA table reader trained on dense charts (answers 0.545 / 0.579) and the 32B
+  as a table reader (0.470 / 0.489) do not beat the 15-value reader (0.557 / 0.573); about 60% of cells are read within 5% by every reader. 1.5x resolution
+  (0.480 / 0.524), the 'precise' prompt (0.513 / 0.517) and direct VLM answering (`reader-qa`, 32B 0.482 / 0.489, 7B 0.443 / 0.446) do not either.
+- **`llm-select --ranks-run`** (sg040): the 32B reranker on the cascade's fused pools (pools identical to `evaluate`'s, 679 / 679 on both stages). Dense
+  pairs 0.736 vs cascade 0.997; dense sets cut off (reply cache resumable).
+- **House track, N = 2** (sg040, `pair_so400m_house_k2_s*`, `setcovpool_so400m_ocr_houseb_k2_s*`): learned alone 0.415 → 0.770 (pairs), 0.205 → 0.775
+  (sets); cascade unchanged (0.964 / 0.970); candidate join 0.945 / 0.970 stays above the learned models.
 - **`chord/data/house_renderer.py`** (sg236; `house_renderer_prefix`, configs `chartlake_lite_house{,_bridge}`): a second renderer with
   its own conventions, 365 test questions per stage, zero-shot. Fused pools, cascade 0.960 / 0.970 (ceiling 0.975 / 0.981), paraphrased
   0.984 / 0.970; learned pair alone 0.415 (OWID charts 0.925), set 0.205. The learned model's zero-shot transfer is renderer-specific.

@@ -792,7 +792,7 @@ def run_evaluate_sets(data_root: DataRoot, dataset_rel: str, out_rel: str, *, oc
 def run_llm_select(data_root: DataRoot, dataset_rel: str, ocr_rel: str, out_rel: str, owner: str, *,
                    k: int, max_size: int, model_id: str, splits: list[str], seed: int = 42,
                    batch_tokens: int = 32768, chunk: int = 64, offline: bool = False,
-                   prompt_version: str = "v2", pool_dataset: str | None = None) -> int:
+                   prompt_version: str = "v2", pool_dataset: str | None = None, ranks_run: str | None = None) -> int:
     """LLM listwise reranker baseline on the same BM25+OCR pools and evaluator as ``evaluate`` /
     ``evaluate-sets``: the model reads the question and each candidate's OCR transcript and names
     ``max_size`` == 2 (exactly 2) or 3 (2-3) charts. Replies are cached per question
@@ -820,11 +820,17 @@ def run_llm_select(data_root: DataRoot, dataset_rel: str, ocr_rel: str, out_rel:
     corpus = ds.store.public_corpus()
     ocr = load_ocr(data_root, ocr_rel, corpus)
     r = OCRBM25Retriever(ocr).fit_or_load(corpus)
+    if ranks_run:  # the BM25 + ColQwen2 fused pools of evaluate / evaluate-sets --retriever rrf_ranks
+        from chord.retrieval.colqwen import PrecomputedRetriever
+        from chord.retrieval.fusion import RRFRetriever
+
+        vis = PrecomputedRetriever(data_root.path(ranks_run) / "ranks.jsonl").fit_or_load(corpus)
+        r = RRFRetriever([r, vis]).fit_or_load(corpus)
     sel = LLMListwiseSelector(model_id, offline=offline, version=prompt_version)
     pool_q = pool_texts(data_root, ds, pool_dataset)
     params = {"dataset": dataset_rel, "ocr": ocr_rel, "k": k, "max_size": max_size, "splits": splits,
               "retriever": r.name, "selector": sel.info(), "batch_tokens": batch_tokens,
-              "pool_dataset": pool_dataset}
+              "pool_dataset": pool_dataset, "ranks_run": ranks_run}
     resume = (out / "run.json").exists()
     create_run(data_root, out_rel, owner, params, ds.dataset_hash, exist_ok=resume)
     report, by_split = {"params": params, "splits": {}}, {}

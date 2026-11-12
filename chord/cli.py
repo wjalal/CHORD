@@ -328,7 +328,8 @@ def cmd_llm_select(args) -> int:
     return run_llm_select(dr, args.dataset, args.ocr, args.output_dir, args.owner, k=args.k,
                           max_size=args.max_size, model_id=args.model_id, splits=args.splits,
                           seed=args.seed, batch_tokens=args.batch_tokens, offline=args.offline,
-                          prompt_version=args.prompt_version, pool_dataset=args.pool_dataset)
+                          prompt_version=args.prompt_version, pool_dataset=args.pool_dataset,
+                          ranks_run=args.ranks_run)
 
 
 def cmd_paraphrase(args) -> int:
@@ -854,6 +855,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--pool-dataset", default=None,
                    help="diagnostic: build candidate pools from this dataset's text for the same question ids "
                    "(e.g. the clean source of a paraphrased track); selectors still read --dataset's text")
+    s.add_argument("--ranks-run", default=None,
+                   help="colqwen-rank run: BM25 + ColQwen2 fused pools (as evaluate --retriever rrf_ranks)")
     s.add_argument("--offline", action="store_true")
     s.set_defaults(fn=cmd_llm_select)
 

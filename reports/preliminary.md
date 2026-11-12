@@ -869,11 +869,43 @@ rows).**
       keyword pools too (0.983 vs 0.963). It needs two labelled lineages. The zero-shot fallback adds nothing on sets (0.964). The learned pair model
       alone again transfers to OWID's renderer zero-shot (0.973, as on T4a, unlike the second renderer's 0.415); set models again collapse without labels (0.186).
     - The adapted table reader, trained only on 15-value charts, still helps (+0.07 to +0.09 answers on fused pools).
-    - 32B listwise reranker (keyword pools): pairs 0.760 (92/679 fallbacks); sets 0.624 (2-chart 0.694, 3-chart 0.067; 119/679 fallbacks).
+    - 32B listwise reranker (keyword pools): pairs 0.760 (92/679 fallbacks); sets 0.624 (2-chart 0.694, 3-chart 0.067; 119/679 fallbacks). On the
+      cascade's own fused pools (sg040, `llm-select --ranks-run`, pools identical to `evaluate`'s): pairs 0.736 (106/679 fallbacks) against the cascade's
+      0.997; the fused-pool sets run was cut off at the end of sg040 (`llm32b_v2_denseb_rrf_k40`, reply cache resumable).
     - Paraphrased pairs, fused pools: ceiling 0.999, oracle 0.982, top-2 0.225, candidate join 0.988, cascade 0.992, learned 0.901 (N = 2: 0.924);
       answers 0.560 (reference charts 0.551).
-    - All numbers above use the seed-42 readers; learned models are means over three seeds. **Not evaluated, cut off at the end of sg025:** reader seeds 43 / 44
-      (readers built), paraphrased sets (`evalsets_denseb_para_rrf_k40_INVALID_cutoff`), paraphrased keyword pools. Resume with `q_D2R_dense_resume.sh`.
+    - The tables above use the seed-42 readers; learned models are means over three seeds. **Reader seeds 43 / 44 (sg040, `*_rrf_r4{3,4}_*`)** confirm them;
+      over the three reader seeds, fused pools: pairs cascade 0.997 (0.996 / 0.997 / 0.997), candidate join 0.991; sets cascade 0.968 (0.964 / 0.966 / 0.973),
+      candidate join 0.969, N = 2 fallback 0.988 (0.988 / 0.984 / 0.992); reference-chart answers 0.557 / 0.573 (pairs / sets).
+    - **Paraphrased questions (sg040):** fused pools keep the ceiling (pairs 0.999, sets 1.000; cascade 0.992 / 0.963, N = 2 fallback on sets 0.983,
+      learned sets alone 0.323 zero-shot); keyword pools lose it (pairs ceiling 0.882, cascade 0.872, oracle 0.859; sets ceiling 0.946, cascade 0.903).
+      Answers on fused pools 0.560 / 0.583, keyword pools 0.497 / 0.541 (reference charts 0.551 / 0.568).
+  - **Second renderer with two labelled lineages** (sg040, lanes H2, H2E; `*_house_k2_*`, `eval_house_rrf_k2_k20`, `evalsets_houseb_rrf_k2_k40`; fused pools, seed-42
+    readers, models over three seeds). Labels recover most of the learned models' loss: pairs 0.415 → 0.770 (seeds 0.786 / 0.704 / 0.819), sets 0.205 → 0.775
+    (0.715 / 0.775 / 0.836); the candidate join (0.945 / 0.970) and oracle (0.953 / 0.981) stay above them. The cascade does not change (pairs 0.960 → 0.964,
+    sets 0.970 → 0.970; ceiling 0.975 / 0.981). So the learned models' failure on this renderer is a missing-labels problem that two lineages largely fix,
+    as on OWID's renderer, but the frozen extraction pipeline remains the better selector here.
+  - **Dense value reading: adaptation and model size do not fix it** (sg040, lanes G, GE; `loratabledense7b_r*`, `vlmtable32b_*`). Fixed before any
+    result: a reader fixes dense reading if its seed-mean reference-chart answers beat 0.551 / 0.568 by more than the CI on both stages.
+
+    | Answers on reference charts (cascade), fused pools | Pairs | Sets | Test cells within 5% (pairs dataset) |
+    |---|---:|---:|---:|
+    | 7B, unadapted | 0.485 (0.477) | 0.508 (0.487) | 0.587 |
+    | 7B + LoRA from 15-value charts (seed 42) | 0.551 (0.548) | 0.568 (0.582) | 0.573 |
+    | 7B + LoRA from 15-value charts, 3 reader seeds | 0.557 | 0.573 | |
+    | 7B + LoRA from dense training charts, 3 seeds | 0.545 (0.553) | 0.579 (0.586) | 0.604 (seed 42) |
+    | 32B, unadapted | 0.470 (0.513) | 0.489 (0.524) | 0.550 |
+    | 7B, unadapted, charts upscaled 1.5x | 0.480 | 0.524 | 0.598 |
+    | 7B, unadapted, 'precise' table prompt | 0.513 | 0.517 | 0.593 |
+    | Direct VLM answer, 32B (no table step, `reader-qa`) | 0.482 (0.439) | 0.489 (0.454) | |
+    | Direct VLM answer, 7B | 0.443 (0.440) | 0.446 (0.415) | |
+
+    - Not met. Training the table reader on the dense track's own training charts (our renderer, 8 × 10; seeds 0.548 / 0.545 / 0.542 and 0.585 / 0.580 /
+      0.571) matches the 15-value reader; the 32B model reads worse than the 7B (more missed cells, 5.4%). Inference-only levers (1.5x resolution, the
+      'precise' prompt) stay within the CI of the unadapted 7B, and answering directly from the images (32B or 7B, same grader) is below
+      derender-then-execute. About 60% of displayed values are read within
+      5%, whichever reader: the limit is the VLMs' value reading on crowded lines, not their adaptation. Adaptation helps answers (+0.07) without raising
+      cell accuracy, so its gain is probably in the table's structure (labels, years) rather than the values (not tested).
   - **Stage B training and Stage C** (sachinde sg045 trained; evaluated sg236, lane SBE, `evalsets_sbc_*`). Strict success, 3 seeds:
 
     | Set model | Clean v1 bridge | Clean OWID bridge | T4a B zero-shot | T4a B, N = 2 |
