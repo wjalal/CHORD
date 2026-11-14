@@ -192,3 +192,14 @@ def test_cascade_takes_rule_then_vlm_join_then_learned_where_each_join_found_not
     assert combos == [("cascade__derender_join_x_llmparse_vlmschema__learned_set_s42",
                        ["bm25_derender_join_x", "bm25_derender_join_x_llmparse_vlmschema", "bm25_learned_set_s42"])]
     assert len(hybrid_methods(names, fallback=True, cascade=False, prefix="bm25_")) == 4
+
+
+def test_alignment_plan_assigns_each_required_cell_to_the_member_that_holds_it():
+    plan = SCORER.alignment_plan(ARGMAX, ["f", "m_part0", "m_part1"])
+    cells = {(r, e, y): c for r, e, y, c in plan["cells"]}
+    assert cells == {("female", e, 2020): "f" for e in ("chad", "isle of man", "spain")} | {
+        ("male", "spain", 2020): "m_part0", ("male", "isle of man", 2020): "m_part0", ("male", "chad", 2020): "m_part1"}
+    trend = {(r, y) for r, _, y, _ in SCORER.alignment_plan(TREND, ["f", "m_short"])["cells"]}
+    assert trend == {("female", 2016), ("female", 2020), ("male", 2016), ("male", 2018)}  # sliced: no 2020
+    with pytest.raises(TypeError):
+        SCORER.alignment_plan(object(), ["f", "m"])

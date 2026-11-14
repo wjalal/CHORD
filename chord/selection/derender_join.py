@@ -189,6 +189,24 @@ class DerenderJoinScorer:
                 return False
         return True
 
+    def alignment_plan(self, question: PublicQuestion, chart_ids) -> dict:
+        """The join's alignment output for a selected set: each required (role, entity, year) cell with the member
+        chart whose pixel-derived table supplies it (the first such member). A change question needs every year
+        from its start to its end. Cells no member covers are left out. Public inputs only."""
+        if type(question) is not PublicQuestion:
+            raise TypeError("DerenderJoinScorer accepts only PublicQuestion")
+        req = self.requirements(question)
+        years = list(range(min(req["years"]), max(req["years"]) + 1))
+        cells = []
+        for role in dict.fromkeys(req["roles"]):
+            members = [c for c in chart_ids if c in self.schema and self.schema[c].role == role]
+            for e in req["entities"]:
+                for y in years:
+                    c = next((c for c in members if y in self.schema[c].series.get(e, {})), None)
+                    if c is not None:
+                        cells.append([role, e, y, c])
+        return {"entity_key": "entity_label", "time_key": "year", "cells": cells}
+
     # ------------------------------------------------------------------ scorer protocols
     def score_sets(self, question: PublicQuestion, operation: str, sets) -> list[float]:
         if type(question) is not PublicQuestion:

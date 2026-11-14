@@ -558,6 +558,33 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
   N = 2 fallback on sets 0.988, at the candidate's upper CI bound (0.965 [0.937, 0.988]). 32B reranker 0.760 / 0.624. Paraphrased pairs: cascade 0.992. Seed-42 readers only;
   reader seeds 43 / 44, paraphrased sets and paraphrased keyword pools were cut off and finished on sg040: three reader seeds, cascade 0.997 / 0.968, answers
   0.557 / 0.573; paraphrased fused pools 0.992 / 0.963 (keyword 0.872 / 0.903).
+- **Composable Recall@k and Alignment-F1** (sg035, sachinde; `chord/evaluation/composable.py`, `composable-metrics`,
+  `DerenderJoinScorer.alignment_plan`, `scripts/composable_summary.py`, lane CM, runs `cm_*`). main.tex's two
+  structural measures, computed post hoc from an evaluation run's selections with each method's scorer rebuilt from
+  the run's parameters. Definitions are in the module docstring.
+  - Composable Recall@k: a reference set lies in the first k candidates, the method accepts it, and the method rejects
+    its twin-corrupted copies in those k.
+  - Alignment-F1: the join's (role, entity, year) → chart plan against the reference cells.
+
+  Results on 24 runs:
+  - Relevance-only top-2 reaches a CR of 0.000–0.105, although the reference set is in the pool for 0.94–1.00 of
+    questions (RQ1).
+  - The candidate join and cascade are at or near the ceiling, and the join's Alignment-F1 is 0.92–1.00.
+  - The learned models' CR falls far below their strict success off-domain (T4a A 0.515 vs 0.998): their
+    dev-calibrated acceptance does not transfer (negative).
+
+  - Twin-density sweep (WDI v0, `cm_eval_wdi_v0_bm25ocr_*`): ordinary Recall@20 stays at 0.924 at every density,
+    while relevance-only Composable Recall@20 goes 0.848 / 0.652 / 0.167 / 0.015 at densities 0 / 0.25 / 0.5 / 1.0
+    (main.tex's RQ1).
+  - Two labelled lineages largely restore the learned models' acceptance for pairs and partly for sets. Zero-shot →
+    N = 2 CR: T4a A pair 0.483 → 0.857, T4a B set 0.077 → 0.309 (N = 5 0.686), house A pair 0.283 → 0.874,
+    house B set 0.000 → 0.569.
+
+  Two definition fixes were made after the first T4a B run: valid lookalikes count as suppliers, and fuzzy entity names
+  match. The earlier outputs are kept as `cm_*_INVALID_{facetrule,nofuzzy}`. Tests: 205 passed, 2 skipped.
+- **`llm32b_v2_denseb_rrf_k40` finished** (sg035, lane LF2, `q_LF2_denseb_resume.sh`, 6.5 h on the GPU): the 32B
+  reranker on the dense bridge's fused pools (sg040 had cached no reply). Strict success 0.582 [0.528, 0.639]: 2-chart
+  0.647, 3-chart 0.053, with 153/679 fallbacks. The cascade gets 0.968 and top-2 0.175.
 - **Dense value reading** (sg040; `loratabledense7b_r*`, `vlmtable32b_*`): a LoRA table reader trained on dense charts (answers 0.545 / 0.579) and the 32B
   as a table reader (0.470 / 0.489) do not beat the 15-value reader (0.557 / 0.573); about 60% of cells are read within 5% by every reader. 1.5x resolution
   (0.480 / 0.524), the 'precise' prompt (0.513 / 0.517) and direct VLM answering (`reader-qa`, 32B 0.482 / 0.489, 7B 0.443 / 0.446) do not either.

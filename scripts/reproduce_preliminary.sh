@@ -11,4 +11,5 @@ cd "$REPO"
 "$PYTHON" scripts/make_figures.py --data-root "$DATA_ROOT"
 "$PYTHON" scripts/report_tables.py --data-root "$DATA_ROOT" > reports/tables_generated.md
 "$PYTHON" scripts/hybrid_fallback.py --data-root "$DATA_ROOT" > reports/tables_hybrid_generated.md  # fallback + cascade
-echo "wrote reports/figures/*.png|json, reports/tables_generated.md and reports/tables_hybrid_generated.md"
+"$PYTHON" scripts/composable_summary.py --data-root "$DATA_ROOT" > reports/tables_composable_generated.md  # runs/cm_*
+echo "wrote reports/figures/*.png|json and reports/tables_{generated,hybrid_generated,composable_generated}.md"

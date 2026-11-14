@@ -95,6 +95,51 @@ def density_figure(runs: Path, out: Path, split: str) -> dict:
     return data
 
 
+CR_LEARNED = "learned_pair_siglip2_so400m_patch16_512_ocr_wdi_v0_s4"
+
+
+def composable_density_figure(runs: Path, out: Path) -> dict:
+    """main.tex RQ1 on the twin-density runs: ordinary Recall@20 against Composable Recall@20 (``composable-metrics``
+    runs ``cm_<density run>``, test split)."""
+    data = {}
+    for dens, tag in DENSITY_RUNS.items():
+        m = {k.split("_visible_text_ocr_")[-1]: v
+             for k, v in json.loads((runs / f"cm_{tag}" / "report.json").read_text())["methods"].items()}
+        learned = [v["composable@20"]["mean"] for k, v in m.items() if k.startswith(CR_LEARNED)]
+        data[dens] = {"recall": m["top2"]["recall@20"]["mean"], "relevance_cr": m["top2"]["composable@20"]["mean"],
+                      "learned_cr": st.mean(learned), "learned_min": min(learned), "learned_max": max(learned),
+                      "n_seeds": len(learned), "oracle_cr": m["oracle_compat_UPPER_BOUND"]["composable@20"]["mean"]}
+    xs = list(DENSITY_RUNS)
+    fig, ax = plt.subplots(figsize=(7.2, 4.2), dpi=150, facecolor=SURFACE)
+    _style(ax)
+    oracle = [data[x]["oracle_cr"] for x in xs]
+    ax.plot(xs, oracle, color=INK2, linestyle=(0, (4, 3)), linewidth=1.5, label="Oracle compatibility")
+    ax.fill_between(xs, [data[x]["learned_min"] for x in xs], [data[x]["learned_max"] for x in xs],
+                    color=SLOTS[2], alpha=0.12, linewidth=0)
+    series = [("recall", "Ordinary Recall@20 (gold charts retrieved)", "o", "Ordinary recall", -11),
+              ("relevance_cr", "Composable Recall@20, relevance-only", "s", "Relevance-only", -3),
+              ("learned_cr", "Composable Recall@20, learned so400m + OCR", "^", "Learned", 5)]
+    for (key, label, mk, short, dy), color in zip(series, SLOTS):  # dy: direct labels apart at density 1
+        ys = [data[x][key] for x in xs]
+        ax.plot(xs, ys, color=color, linewidth=2, marker=mk, markersize=6, label=label,
+                markeredgecolor=SURFACE, markeredgewidth=1.5)
+        ax.annotate(short, (xs[-1], ys[-1]), xytext=(6, dy), textcoords="offset points", fontsize=8, color=INK)
+    ax.set_xticks(xs, [f"{x:g}" for x in xs])
+    ax.set_xlim(-0.05, 1.45)
+    ax.set_ylim(0, 1.05)
+    ax.set_xlabel("Fraction of counterfactual twins planted in the corpus", color=INK, fontsize=9)
+    ax.set_ylabel("Share of test questions", color=INK, fontsize=9)
+    ax.set_title("Twins leave ordinary recall unchanged but break relevance-only composable recall\n"
+                 "WDI life expectancy, test split, n=66 questions, BM25+OCR top-20 pools\n"
+                 "Band: min–max of the learned model over 3 seeds",
+                 fontsize=9, color=INK, loc="left")
+    ax.legend(frameon=False, fontsize=8, loc="lower left", labelcolor=INK)
+    fig.tight_layout()
+    fig.savefig(out, facecolor=SURFACE)
+    plt.close(fig)
+    return data
+
+
 def ablation_figure(runs: Path, out: Path) -> dict:
     """Share of INVALID twin pairs rejected (p_valid < dev threshold), by mutation, test split."""
     groups = {"Full training": "pair_siglip2_so400m_patch16_512_wdi_v0_s4{}",
@@ -436,6 +481,9 @@ def main() -> None:
     for split in ("test", "dev"):
         d = density_figure(runs, figs / f"twin_density_{split}.png", split)
         (figs / f"twin_density_{split}.json").write_text(json.dumps(d, indent=2, default=str))
+    if all((runs / f"cm_{t}" / "report.json").exists() for t in DENSITY_RUNS.values()):
+        d = composable_density_figure(runs, figs / "composable_recall_density_test.png")
+        (figs / "composable_recall_density_test.json").write_text(json.dumps(d, indent=2))
     d = ablation_figure(runs, figs / "ablation_twin_rejection_test.png")
     (figs / "ablation_twin_rejection_test.json").write_text(json.dumps(d, indent=2))
     if all((runs / t / "report.json").exists() for t in V1_RUNS.values()):

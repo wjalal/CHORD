@@ -871,7 +871,9 @@ rows).**
     - The adapted table reader, trained only on 15-value charts, still helps (+0.07 to +0.09 answers on fused pools).
     - 32B listwise reranker (keyword pools): pairs 0.760 (92/679 fallbacks); sets 0.624 (2-chart 0.694, 3-chart 0.067; 119/679 fallbacks). On the
       cascade's own fused pools (sg040, `llm-select --ranks-run`, pools identical to `evaluate`'s): pairs 0.736 (106/679 fallbacks) against the cascade's
-      0.997; the fused-pool sets run was cut off at the end of sg040 (`llm32b_v2_denseb_rrf_k40`, reply cache resumable).
+      0.997. Sets on fused pools (sg035, `llm32b_v2_denseb_rrf_k40`, resumed from sg040 with no reply cached): 0.582 [0.528, 0.639]
+      (2-chart 0.647, 3-chart 0.053; 153/679 fallbacks), against the cascade's 0.968 and top-2 0.175. As on every other track, the
+      reranker fails on 3-chart sets.
     - Paraphrased pairs, fused pools: ceiling 0.999, oracle 0.982, top-2 0.225, candidate join 0.988, cascade 0.992, learned 0.901 (N = 2: 0.924);
       answers 0.560 (reference charts 0.551).
     - The tables above use the seed-42 readers; learned models are means over three seeds. **Reader seeds 43 / 44 (sg040, `*_rrf_r4{3,4}_*`)** confirm them;
@@ -920,6 +922,98 @@ rows).**
     The listwise loss helps on the v1 bridge and most with a few labels (with a large seed spread), and is level on the OWID
     bridge. Caption dropout does not help. **GRPO does not help and hurts zero-shot** (its dev reward barely moved in
     training). None lifts zero-shot set transfer on real charts.
+  - **Composable Recall@k and Alignment-F1** (sg035; `chord/evaluation/composable.py`, `composable-metrics`,
+    `DerenderJoinScorer.alignment_plan`, `scripts/composable_summary.py`; runs `cm_<evaluation run>`, test split).
+    main.tex names the two measures in one sentence each, so the definitions below were fixed on sg035 before any
+    result was seen, and the team may revise them.
+    - **Composable Recall@k.** A question counts when some reference set (gold, or an oracle-verified alternate):
+      1. lies in the method's first k candidates;
+      2. is accepted by the method's own scorer;
+      3. has every twin-corrupted copy in those k rejected. A twin-corrupted copy is the set with one member swapped
+         for one of the question's planted invalid twins.
+
+      Acceptance means a join score > 0, or a learned P(valid) at or above the dev threshold stored with the model.
+      Relevance-only selectors accept every set, and the oracle accepts exactly the valid sets. A cascade is judged
+      by the stage it ran on that question.
+    - **Alignment-F1.** Compares the join's plan, a map from each required (role, entity, year) cell to the chart that
+      supplies it, with the reference cells. A predicted cell is correct when its chart holds that cell and is a valid
+      supplier for the question. Only the join outputs a plan, so a question decided by a learned stage scores 0, and
+      learned models alone are n/a.
+
+    The table gives Composable Recall at the pool depth (k = 20 for A, 40 / 50 for B), with seed means. It uses the
+    candidate pipeline on fused BM25 + ColQwen2 pools, plus four keyword-pool rows. "Learned alone" is the learned
+    model each run carries: zero-shot on T4a and the house track, N = 2 on the dense track.
+
+    | Track | Reference set in pool | CR top-2 | CR learned alone | CR VLM-schema join | CR cascade | Alignment-F1 join | Alignment-F1 cascade |
+    |---|---:|---:|---:|---:|---:|---:|---:|
+    | Clean WDI v1 A | 1.000 | 0.010 | 0.984 | 1.000 | 1.000 | 1.000 | 1.000 |
+    | Clean OWID A | 1.000 | 0.028 | 0.271 | 1.000 | 1.000 | 0.959 | 0.959 |
+    | T1 WDI v1 A | 1.000 | 0.010 | 0.926 | 1.000 | 1.000 | 1.000 | 0.958 |
+    | T1 OWID A | 1.000 | 0.049 | 0.231 | 1.000 | 1.000 | 0.959 | 0.952 |
+    | T4a A | 1.000 | 0.009 | 0.515 | 0.920 | 0.982 | 0.937 | 0.940 |
+    | T4a × para A | 0.998 | 0.000 | 0.542 | 0.916 | 0.945 | 0.937 | 0.880 |
+    | Dense A | 0.999 | 0.105 | 0.854 | 0.988 | 0.992 | 0.940 | 0.937 |
+    | Dense × para A | 0.999 | 0.006 | 0.834 | 0.988 | 0.990 | 0.939 | 0.915 |
+    | House A | 0.975 | 0.041 | 0.283 | 0.967 | 0.957 | 0.958 | 0.945 |
+    | House × para A | 0.992 | 0.005 | 0.403 | 0.984 | 0.984 | 0.991 | 0.984 |
+    | Clean v1 bridge | 0.942 | 0.005 | 0.798 | 0.942 | 0.942 | 0.981 | 0.942 |
+    | Clean OWID bridge | 0.967 | 0.008 | 0.827 | 0.967 | 0.967 | 0.943 | 0.925 |
+    | T1 v1 bridge | 0.956 | 0.000 | 0.694 | 0.956 | 0.956 | 0.982 | 0.914 |
+    | T1 OWID bridge | 0.950 | 0.009 | 0.635 | 0.950 | 0.950 | 0.937 | 0.902 |
+    | T4a B | 0.998 | 0.000 | 0.077 | 0.939 | 0.977 | 0.952 | 0.958 |
+    | T4a × para B | 1.000 | 0.000 | 0.053 | 0.941 | 0.931 | 0.956 | 0.912 |
+    | Dense B | 1.000 | 0.006 | 0.163 | 0.963 | 0.969 | 0.922 | 0.908 |
+    | Dense × para B | 1.000 | 0.000 | 0.127 | 0.963 | 0.943 | 0.923 | 0.888 |
+    | House B | 0.981 | 0.000 | 0.000 | 0.970 | 0.970 | 0.984 | 0.970 |
+    | House × para B | 0.981 | 0.000 | 0.000 | 0.970 | 0.970 | 0.984 | 0.970 |
+    | Keyword pools: clean WDI v1 A | 1.000 | 0.019 | 0.994 | 1.000 | 1.000 | 1.000 | 1.000 |
+    | Keyword pools: clean v1 bridge | 0.942 | 0.000 | 0.811 | 0.942 | 0.942 | 0.977 | 0.942 |
+    | Keyword pools: T4a A | 0.982 | 0.000 | 0.483 | 0.905 | 0.965 | 0.927 | 0.924 |
+    | Keyword pools: T4a B | 1.000 | 0.000 | 0.077 | 0.941 | 0.980 | 0.951 | 0.960 |
+
+    - **RQ1 holds by a wide margin.** The reference set is in the pool for 0.94–1.00 of questions on every track.
+      Yet relevance-only top-2 reaches a Composable Recall of only 0.000–0.105, because a planted twin of a reference
+      chart is almost always retrieved alongside it. main.tex hypothesised a drop of more than 20 points; the measured
+      drop is about 90 points or more. The per-k columns in each `cm_*/report.md` show how fast it falls with k
+      (e.g. T4a B, fused pools: top-2 0.189 at k = 2, 0.057 at k = 10, 0.000 at k = 40).
+    - **The candidate pipeline's predicted edges are right.** The VLM-schema join and the cascade sit at, or within
+      0.09 (join) and 0.07 (cascade) of, the pool ceiling. The join's plan reads the right cells from valid charts:
+      Alignment-F1 0.92–1.00. The cascade's F1 is lower where its learned fallback decides, since those questions
+      have no plan.
+    - **The learned models rank but are not calibrated edges off-domain (negative).** On their own publisher, their
+      Composable Recall tracks strict success (clean WDI v1 A 0.984). Off-domain it falls far below it:
+      - T4a A on fused pools: CR 0.515 against a strict success of 0.993–1.000 for the same models;
+      - clean OWID A: 0.271;
+      - T4a B: 0.077;
+      - house B: 0.000.
+
+      Acceptance alone already fails, for example 0.73–0.76 for the zero-shot T4a pair models, so their scores cross
+      the dev threshold for twins and miss it for gold sets, while still ranking the gold set first. main.tex
+      proposes calibrated BCE so that scores can serve as graph-edge weights; that calibration does not transfer
+      across publishers or renderers zero-shot.
+    - **Two labelled lineages largely restore it for pairs, partly for sets** (`cm_eval_t4a_owidg_fewshot_k20`,
+      `cm_evalsets_t4a_owidgb_fewshot_k40`, `cm_eval_house_rrf_k2_k20`, `cm_evalsets_houseb_rrf_k2_k40`).
+      Composable Recall@pool, seed means:
+
+      | Learned model | Zero-shot | N = 2 | N = 5 |
+      |---|---:|---:|---:|
+      | T4a A pair (keyword pools) | 0.483 | 0.857 | 0.898 |
+      | T4a B set (keyword pools) | 0.077 | 0.309 | 0.686 |
+      | House A pair (fused pools) | 0.283 | 0.874 | n/a |
+      | House B set (fused pools) | 0.000 | 0.569 | n/a |
+
+      The set models stay below their strict success: T4a B N = 2 / 5 strict is 0.471 / 0.839, and house B N = 2 is
+      0.775.
+    - **Caveats.**
+      - Learned CR depends on the stored dev threshold; strict success does not.
+      - Reference cells are `QuestionRecord.alignment`, so a change question needs every year in its span, and a
+        table read only at tick years loses recall.
+      - Entity names match case-insensitively, else by `difflib` ratio ≥ 0.75. This was added for "Cape Verde" /
+        "Cabo Verde" after the first T4a B run. The supplier rule was also changed after that run, to accept the
+        question's oracle-verified valid lookalikes; an index twin is valid for a trend question. Both earlier runs
+        are kept as `cm_evalsets_t4a_owidgb_frozen_k40_INVALID_{facetrule,nofuzzy}`.
+      - `SelectionRecord.predicted_alignment` is still None at selection time; the plan is computed post hoc from
+        the same public inputs.
   - **Consequence for the method claim:** on T4a the learned component adds at most 0.03 over a zero-shot
     extraction pipeline with a 32B schema reader. Under the pre-registered rule the hybrids still beat the
     *frozen parsed* join (0.373 / 0.327), but a reviewer will compare against this 32B pipeline, and learned
@@ -1536,6 +1630,27 @@ Values are test strict success on BM25 + OCR pools.
 Without twins, independent relevance is competitive. As twins are added it collapses, while learned compatibility
 stays close to the oracle. This is the behaviour the proposal predicts.
 
+**RQ1 measured directly** (sg035, `composable-metrics`, runs `cm_eval_wdi_v0_bm25ocr_*`; figure:
+`figures/composable_recall_density_test.png`). Same runs, at k = 20.
+Composable Recall is defined in "Composable Recall@k and Alignment-F1". For a selector that accepts every set it
+depends only on the pool, so top-2 and MMR share one value.
+
+| Twin density | 0 | 0.25 | 0.5 | 1.0 |
+|---|---:|---:|---:|---:|
+| Ordinary Recall@20 (fraction of gold charts retrieved) | 0.924 | 0.924 | 0.924 | 0.924 |
+| Reference set in the top 20 | 0.848 | 1.000 | 1.000 | 1.000 |
+| Composable Recall@20, relevance-only | 0.848 | 0.652 | 0.167 | 0.015 |
+| Composable Recall@20, learned so400m/512 + OCR (3 seeds) | 0.657 | 0.919 | 0.909 | 0.944 |
+| Composable Recall@20, oracle | 0.848 | 1.000 | 1.000 | 1.000 |
+
+Ordinary recall does not move, but relevance-only Composable Recall falls by 83 points. main.tex hypothesised more
+than 20. At density 0, 10 of 66 reference sets fall outside the top 20, because their alternates use the valid
+lookalikes that density 0 removes; the oracle's 0.848 above is the same effect. The learned model's 0.657 at
+density 0 is acceptance alone: there are no twins, and its dev threshold rejects about a fifth of the retrieved gold
+pairs. A pair score does not depend on the pool, so the higher values at larger densities come from accepted
+alternate sets built from valid lookalikes. Checked for seed 42: the gold pair is accepted for 0.788 of questions at
+both densities, and at density 1.0, 13 of 66 questions count only through an alternate set.
+
 ### Pair classification (test pairs, threshold from dev)
 
 | Pair model | AUROC | AUPRC (base rate 0.19) |
@@ -1595,6 +1710,7 @@ from the current repo copy.
 | 5 | wjalal | sg031, 66627312 | 95 | 23.9 h† | 11.3 h† |
 | 6 | sislam76 | sg033, 66719962 | 17 | 12.1 h‡ | 14.2 h‡ |
 | 7 | sachinde | sg015, 66828835 | 50 | 12.6 h§ | 13.3 h§ |
+| — | sachinde | sg035, 1199373 | 35 | 9.2 h¶ | 6.5 h¶ |
 
 \* Counted at 00:00 MST on 2026-10-26, with `llm32b_v2_pubbridge_k40` still running (it finished at 01:35 MST) and the job due to end at
 about 02:10. The count includes the two `_INVALID` reranker runs.
@@ -1611,6 +1727,11 @@ The GPU was idle from 07:14 to about 11:00 with nothing queued.
 the cascade, `--hybrid-cascade`, the 32B schema reader on every track, answer accuracy for the hybrids and
 cascades, and the abandoned FRED track (T4c). The GPU was idle from about 19:11 to 02:00: a FRED render had died
 and the only wait watched for its images.
+
+¶ Counted at 03:45 MST on 2026-11-13, about 15 min before the job ended, with all runs finished. The windows between
+sg015 and sg035 (sg027, sg020, sg010, sg045, sg236, sg025, sg040) are not yet counted here, so this row is not
+numbered. The window ran the 32B reranker on the dense bridge (6.5 h, the GPU's only job) and the CPU-only
+`composable-metrics` runs, including the two `_INVALID` ones.
 
 - Window 1 alone: the first preliminary pipeline (4 encodes, OCR of 360 charts, 30 pair trainings, 9 evaluations)
   took about 0.41 h of job wall time, inside an interactive allocation held for about 3.2 h.
@@ -1641,8 +1762,10 @@ and the only wait watched for its images.
 ## Reproduce
 
 From finished runs (no training, no network): `bash scripts/reproduce_preliminary.sh $R <python>` rebuilds every
-figure and writes the Stage A / Stage B tables to `reports/tables_generated.md`. The baselines on sg016 were run
-with these commands:
+figure and writes the Stage A / Stage B tables to `reports/tables_generated.md` (and the hybrid and Composable
+Recall / Alignment-F1 tables next to it). The structural measures for one evaluation run (CPU, 4–10 min):
+`python -m chord.cli composable-metrics --eval-dir runs/<eval run> --output-dir runs/cm_<eval run> --owner <you>
+--data-root $R`. The baselines on sg016 were run with these commands:
 
 ```bash
 python -m chord.cli evaluate --dataset data/datasets/chartlake_lite_wdi_v1 --retriever bm25_ocr \

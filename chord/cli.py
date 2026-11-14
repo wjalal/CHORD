@@ -411,6 +411,13 @@ def cmd_table_qa(args) -> int:
                         split=args.split, change_charts=args.change_charts, answer_parse=args.answer_parse)
 
 
+def cmd_composable_metrics(args) -> int:
+    dr = _open(args)
+    from chord.jobs import run_composable_metrics
+
+    return run_composable_metrics(dr, args.eval_dir, args.output_dir, args.owner, ks=args.ks, split=args.split)
+
+
 def cmd_train_pair(args) -> int:
     dr = _open(args)
     from chord.compatibility.train import TrainConfig
@@ -873,6 +880,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--questions-per-step", type=int, default=16)
     s.add_argument("--max-epochs", type=int, default=8)
     s.set_defaults(fn=cmd_train_retriever)
+
+    s = sub.add_parser("composable-metrics",
+                       help="Composable Recall@k and Alignment-F1 of every method of an evaluate(-sets) run")
+    _add_storage(s)
+    s.add_argument("--eval-dir", required=True, help="evaluate or evaluate-sets run")
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.add_argument("--ks", type=int, nargs="+", default=[2, 3, 5, 10, 20])
+    s.add_argument("--split", default="test")
+    s.set_defaults(fn=cmd_composable_metrics)
 
     s = sub.add_parser("table-qa", help="derender-then-execute reader on each method's selections")
     _add_storage(s)

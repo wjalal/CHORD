@@ -1,4 +1,4 @@
-# Plan for the next node (updated 2026-11-08 on sg040, job 755491, account sislam76; previously sg025 / wjalal)
+# Plan for the next node (updated 2026-11-12 on sg035, job 1199373, account sachinde; previously sg040 / sislam76)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
 to "Round 8". This file covers only what to do next, in order. The status of every item is in the tables below.
@@ -20,7 +20,7 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
    active window's index and fails). Run `squeue -j $SLURM_JOB_ID -o %L` first, and don't start a job that can't
    finish before the allocation ends.
 3. **Sanity checks.**
-   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 201 passed, 2 skipped (sg236, 2026-11-04).
+   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 205 passed, 2 skipped (sg035, 2026-11-12).
    - Run `nvidia-smi`, and check the job's memory limit: `sacct -j $SLURM_JOB_ID --format=ReqMem`. sg008 had
      80 GB, far below the node's 503 GB (see Gotchas).
 4. **Bookkeeping.** `ledger/allocations.jsonl` is absent from this repo copy, so no window's hours have been
@@ -44,6 +44,7 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
 | Dense real charts (sg025, sg040) | OWID, 8 countries × 10 years: fused-pool cascade 0.997 / 0.968 over three reader seeds (ceiling 0.999 / 1.000); answers 0.557 / 0.573 on reference charts. Paraphrased: cascade 0.992 / 0.963 | Report "Dense charts" |
 | Dense value reading (sg040) | LoRA on dense charts 0.545 / 0.579, 32B tables 0.470 / 0.489, 1.5x resolution, 'precise' prompt, direct VLM answering: none beats the 15-value reader (0.557 / 0.573) | Report "Dense value reading" |
 | Second renderer, N = 2 (sg040) | Learned alone 0.415 → 0.770 / 0.205 → 0.775 with two labelled lineages; cascade unchanged 0.964 / 0.970 | Report "Second renderer with two labelled lineages" |
+| Composable Recall@k, Alignment-F1 (sg035) | Built (`composable-metrics`), 24 runs: twins cut relevance-only CR to ≤ 0.11 with the reference set in the pool for 0.94–1.00; candidate join / cascade at or near the ceiling; learned models' calibrated acceptance fails off-domain | Report "Composable Recall@k and Alignment-F1" |
 | Stage B / C of main.tex (sg045, sg236) | Listwise: small gain, 0.716 vs 0.471 at N = 2; caption dropout: none; GRPO: negative | Report, same section |
 | Hybrid: join + learned fallback | Done (sg033, analysis): T4a zero labels A 0.961 / B 0.841–0.864; 2 lineages 0.971 / 0.975 | Report "Extraction with a learned fallback" |
 | Cascade, 32B schema reader (sg015) | Rule → VLM-schema → learned; `--hybrid-cascade`. 7B reader: T4a A 0.961 / B 0.864; 32B reader: **0.982 / 0.986 with any learned model** (learned adds ≤ 0.03); clean bridges 0.922; T1 below the parsed join | Report "Extraction with a learned fallback" |
@@ -87,19 +88,39 @@ main.tex. What main.tex proposes, what exists, and what the evidence says to bui
 | Typed compatibility heads s_ω (compare, ratio, trend, part-of-whole, bridge) | Untyped pair and set models | Pair model is robust on real + paraphrased charts (0.90); set models collapse zero-shot on real charts |
 | Query-conditioned alignment requirements | Question parse (7B) for the join only | The parser fixes T1 for the join |
 | Late-interaction retrieval (ColPali / ColQwen) | Built (sg236): frozen ColQwen2, fused with BM25 | Paraphrased WDI pool ceiling 0.714 → 1.000; see "Visual first stage" |
-| Composable Recall@k, Alignment-F1 | Strict composable success only; `predicted_alignment` field exists, always None | — |
+| Composable Recall@k, Alignment-F1 | Built post hoc (sg035, `composable-metrics`; the join's `alignment_plan`); `SelectionRecord.predicted_alignment` is still None at selection time | RQ1: relevance-only CR ≤ 0.11 vs reference set in pool 0.94–1.00 |
 | Stage C (GRPO with a frozen reader) | Not built (stretch) | Answers are reader-bound; table-qa exists as a reward |
 | Scale (100k–500k charts), Plotly / Vega-Lite renderers | ~1k charts per dataset; our renderer, OWID's, and a second house renderer (sg236) | Renderer conventions (index axes) drive the extraction failures |
 | Real-harvested track (1–2k human questions) | T4a (automatic GT) only; T4b unstarted | The decisive test of the claim |
 
-**sg040 (read this first): dense-chart value reading is not fixed by adaptation or size.** Fixed before any result: a reader must beat the 15-value LoRA
+**sg035 (read this first): main.tex's structural measures exist.**
+- **Tool.** `composable-metrics --eval-dir runs/<eval run>` computes Composable Recall@k and Alignment-F1 post hoc for every method of an
+  `evaluate` / `evaluate-sets` run (`chord/evaluation/composable.py`). The definitions are mine and are documented there for the team to
+  accept or change. `scripts/composable_summary.py` tabulates the `runs/cm_*` runs, and the report has the results on 24 runs.
+- **RQ1 holds by a wide margin.**
+  - Relevance-only top-2 has a CR of at most 0.11, while the reference set is in the pool for 0.94–1.00 of questions.
+  - On the WDI v0 twin-density sweep, ordinary Recall@20 stays at 0.924, while relevance-only CR@20 falls from 0.848 to 0.015
+    (`figures/composable_recall_density_test.png`).
+- **The candidate pipeline.** Its CR is at or near the pool ceiling, and its join's Alignment-F1 is 0.92–1.00.
+- **The learned models (negative).** Off-domain, their CR falls far below their strict success: T4a A on fused pools has a CR of 0.515
+  against a strict success of 0.998. Their dev-calibrated scores stop accepting gold sets and accept twin sets, though they still rank the
+  gold set first. So main.tex's "calibrated scores as graph-edge weights" does not transfer across publishers zero-shot.
+  - Two labelled lineages largely restore it for pairs: T4a A 0.483 → 0.857, house A 0.283 → 0.874.
+  - They partly restore it for sets: T4a B 0.077 → 0.309, house B 0.000 → 0.569.
+- **sg040's GPU item is done.** `llm32b_v2_denseb_rrf_k40` (the 32B reranker on the dense bridge's fused pools) finished on sg035: 0.582
+  (3-chart 0.053) against the cascade's 0.968. No planned 32B run is left.
+- **Next.** The open problem is still value reading on dense charts (about 60% of cells within 5%). Two smaller items:
+  - Fill `SelectionRecord.predicted_alignment` at selection time from `DerenderJoinScorer.alignment_plan`; it is post hoc only now.
+  - Decide with the team whether these metric definitions stand. The few-shot result suggests reporting calibrated acceptance alongside
+    strict success for learned models.
+
+**sg040 outcome: dense-chart value reading is not fixed by adaptation or size.** Fixed before any result: a reader must beat the 15-value LoRA
 reader's reference-chart answers (0.551 / 0.568) by more than the CI on both stages. A LoRA table reader trained on dense charts gives 0.545 / 0.579 (3 seeds);
 the 32B as a table reader 0.470 / 0.489. About 60% of cells are read within 5% by every reader. 1.5x resolution (0.480 / 0.524), the 'precise'
 prompt (0.513 / 0.517) and direct VLM answering (32B 0.482 / 0.489) do not either. The 32B reranker on the cascade's fused pools
 (`llm-select --ranks-run`): dense pairs 0.736 vs cascade 0.997. House track with two labelled lineages: learned alone 0.415 → 0.770 (pairs), 0.205 → 0.775
 (sets), cascade unchanged 0.964 / 0.970.
-**First on the next node (GPU):** resume `llm32b_v2_denseb_rrf_k40` (cut off at sg040's end; same command as in `q_LF_llm32b_fused_gpu.sh`, the reply cache
-resumes; about 6 h). The selection side is at the ceiling on every track; value reading on dense charts (about 60% of cells within 5%) is the open
+(sg040's request to resume `llm32b_v2_denseb_rrf_k40` ran on sg035; see above.) The selection side is at the ceiling on every track; value reading on dense charts (about 60% of cells within 5%) is the open
 problem, and no inference-time lever or adaptation tested so far moves it. The sg025 cut-off evaluations finished (lanes R*): three
 reader seeds confirm sg025; paraphrased fused pools keep the ceiling.
 

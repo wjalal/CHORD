@@ -1379,3 +1379,136 @@ def run_join_parse(data_root: DataRoot, dataset_rel: str, ocr_rel: str, out_rel:
                                                            "n_measures": len(measures)})
     print(f"{n_ok}/{len(rows)} complete parses", flush=True)
     return 0
+
+
+def run_composable_metrics(data_root: DataRoot, eval_rel: str, out_rel: str, owner: str, *, ks: list[int],
+                           split: str = "test", seed: int = 42) -> int:
+    """Composable Recall@k and Alignment-F1 (``chord.evaluation.composable``) for every method of an ``evaluate`` /
+    ``evaluate-sets`` run, post hoc: each method's scorer is rebuilt from the run's parameters (CPU)."""
+    import re
+
+    import torch
+
+    from chord.compatibility.labels import load_index
+    from chord.compatibility.predict import LearnedPairScorer
+    from chord.compatibility.set_model import EntityCoverage, LearnedSetScorer
+    from chord.evaluation.composable import RELEVANCE_ONLY, Acceptor, alignment_f1, composable_at_k
+    from chord.evaluation.uncertainty import group_bootstrap
+    from chord.io import read_jsonl
+    from chord.retrieval.embed import load_chart_texts
+    from chord.retrieval.ocr_optional import load_ocr
+    from chord.selection.derender_join import DerenderJoinScorer
+
+    out = data_root.path(out_rel)
+    if (out / "report.json").exists():
+        raise RunExistsError(f"{out_rel}/report.json exists")
+    p = read_json(data_root.path(eval_rel) / "run.json")["params"]
+    ds = load_dataset(data_root, p["dataset"])
+    corpus, store, ocr_rel = ds.store.public_corpus(), ds.store, p["ocr"]
+    query_runs = p.get("query_runs") or []
+    prefix = f"{p['retriever']}_" if "pair_models" in p else ""  # Stage A method names carry the retriever
+    acc: dict[str, Acceptor] = {n: Acceptor("all") for n in RELEVANCE_ONLY}
+    for n in ("oracle_set_UPPER_BOUND", "oracle_compat_UPPER_BOUND"):
+        acc[n] = Acceptor("oracle", store=store)
+    for rel in p.get("derender_join") or []:
+        for pr in [None] + ([p["join_parse"]] if p.get("join_parse") else []):
+            for rm in [False] + ([True] if p.get("join_posthoc_rel") else []):
+                dj = DerenderJoinScorer.from_runs(data_root, ocr_rel, rel, corpus, parse_rel=pr, relative_markers=rm)
+                acc[dj.name] = Acceptor("join", dj)
+        if p.get("join_vlm"):
+            dj = DerenderJoinScorer.from_runs(data_root, ocr_rel, rel, corpus, parse_rel=p["join_vlm"][1],
+                                              schema_rel=p["join_vlm"][0])
+            acc[dj.name] = Acceptor("join", dj)
+    coverage = EntityCoverage(load_ocr(data_root, ocr_rel, corpus)) if p.get("set_models") else None
+    for m in p.get("set_models") or []:
+        ck = torch.load(data_root.path(f"{m}/set_model.pt"), map_location="cpu", weights_only=False)
+        index = load_index(data_root, ds, ck["index_rel"])
+        for rel in query_runs:
+            index.add_queries(data_root, rel)
+        tv = load_chart_texts(data_root, ck["index_rel"], index.ids) if ck["model_config"]["text_dim"] else None
+        acc[f"learned_{Path(m).name}"] = Acceptor("set", LearnedSetScorer(data_root, m, index, tv, device="cpu",
+                                                                          coverage=coverage), float(ck["threshold"]))
+    for m in p.get("pair_models") or []:
+        sc = LearnedPairScorer.from_run(data_root, m, corpus, device="cpu", query_runs=query_runs)
+        acc[f"learned_{Path(m).name}"] = Acceptor("pair", sc, sc.threshold)
+
+    qs = {q.question_id: q for q in ds.questions if q.split == split}
+    labels = {}
+    for cid in store.charts:
+        t = store.table(cid)
+        labels.update(dict(zip(t["entity_id"], t["entity_label"])))
+    create_run(data_root, out_rel, owner, {"eval": eval_rel, "dataset": p["dataset"], "split": split, "ks": ks},
+               ds.dataset_hash, exist_ok=(out / "run.json").exists())
+    report = {"eval": eval_rel, "split": split, "ks": ks, "methods": {}, "not_applicable": {}}
+    for f in sorted(data_root.path(f"{eval_rel}/{split}/selections").glob("*.jsonl")):
+        name = f.stem
+        short = name[len(prefix):] if prefix and name.startswith(prefix) else name
+        if short.startswith(("cascade__", "fallback__")):
+            parts = short.split("__")[1:]
+            stages = parts if short.startswith("fallback__") else \
+                [parts[0].replace("_llmparse_vlmschema", ""), parts[0], parts[1]]
+        else:
+            stages = [short]
+        missing = [s for s in stages if s not in acc]
+        if missing:
+            report["not_applicable"][name] = f"no scorer for {missing}"
+            continue
+        rows = []
+        for sel in read_jsonl(f):
+            q = qs.get(sel["question_id"])
+            if q is None:
+                continue
+            a = acc[stages[int(sel.get("score_components", {}).get("stage", 0)) if len(stages) > 1 else 0]]
+            pq, op, cands = q.to_public(), sel["operation_estimate"], sel["candidate_ids"]
+            row = {"question_id": q.question_id, "lineage_group": q.lineage_group, "gold_size": len(q.gold_chart_ids)}
+            for tag, k in [(str(k), k) for k in ks] + [("pool", len(cands))]:
+                for key, v in composable_at_k(q, pq, op, cands, a, k, store).items():
+                    row[f"{key}@{tag}"] = v
+            plan = a.scorer.alignment_plan(pq, sel["selected_chart_ids"]) \
+                if a.kind == "join" and sel["selected_chart_ids"] else None
+            row.update({f"align_{k}": v for k, v in alignment_f1(q, plan, store, labels).items()})
+            rows.append(row)
+        write_jsonl(out / split / f"{name}_rows.jsonl", rows)
+        groups = [r["lineage_group"] for r in rows]
+        summ = {key: group_bootstrap([float(r[key]) for r in rows], groups, seed=seed)
+                for key in rows[0] if re.match(r"(composable|accept_only|perfect_recall|recall)@", key)}
+        planned = [r for r in rows if r["align_planned"]]
+        has_plan = any(acc[s].kind == "join" for s in stages)
+        summ["alignment_f1"] = group_bootstrap([r["align_f1"] for r in rows], groups, seed=seed) if has_plan else None
+        summ["alignment_f1_planned"] = (sum(r["align_f1"] for r in planned) / len(planned)) if planned else None
+        summ["n_planned"] = len(planned)
+        report["methods"][name] = summ
+        print(f"{name}: CR@pool {summ['composable@pool']['mean']:.3f}"
+              + (f", Alignment-F1 {summ['alignment_f1']['mean']:.3f}" if has_plan else ""), flush=True)
+    write_json(out / "report.json", report)
+    atomic_write_text(out / "report.md", composable_markdown(report))
+    finalize_run(data_root, out_rel, "completed", metrics={"n_methods": len(report["methods"])})
+    return 0
+
+
+def composable_markdown(report: dict) -> str:
+    """Seed means (``_s42`` / ``_s43`` / ``_s44`` merged) of Composable Recall@k, its parts and Alignment-F1."""
+    import re
+
+    ks = [str(k) for k in report["ks"]]
+    groups: dict[str, list[dict]] = {}
+    for name, s in report["methods"].items():
+        groups.setdefault(re.sub(r"_s4[234](?=$|__)", "", name), []).append(s)
+
+    def mean(ss, key):
+        vals = [s[key]["mean"] for s in ss if s.get(key) and s[key].get("mean") is not None]
+        return f"{sum(vals) / len(vals):.3f}" if vals else "n/a"
+
+    head = (["method", "seeds"] + [f"CR@{k}" for k in ks] + ["CR@pool", "accept-only@pool", "perfect recall@pool",
+                                                            "Alignment-F1", "F1 (planned)"])
+    lines = [f"# Composable Recall@k and Alignment-F1 ({report['eval']}, {report['split']})", "",
+             "| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for g, ss in sorted(groups.items()):
+        planned = [s["alignment_f1_planned"] for s in ss if s.get("alignment_f1_planned") is not None]
+        lines.append("| " + " | ".join([g, str(len(ss))] + [mean(ss, f"composable@{k}") for k in ks]
+                                       + [mean(ss, "composable@pool"), mean(ss, "accept_only@pool"),
+                                          mean(ss, "perfect_recall@pool"), mean(ss, "alignment_f1"),
+                                          f"{sum(planned) / len(planned):.3f}" if planned else "n/a"]) + " |")
+    if report["not_applicable"]:
+        lines += ["", "Not applicable: " + ", ".join(sorted(report["not_applicable"]))]
+    return "\n".join(lines) + "\n"
