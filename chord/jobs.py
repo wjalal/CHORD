@@ -894,8 +894,10 @@ def run_llm_select(data_root: DataRoot, dataset_rel: str, ocr_rel: str, out_rel:
 
 def run_table_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: str, owner: str, *,
                  methods: list[str], derender_rel: str, ocr_rel: str, split: str = "test",
-                 seed: int = 42, change_charts: bool = False, answer_parse: str | None = None) -> int:
+                 seed: int = 42, change_charts: bool = False, answer_parse: str | None = None,
+                 targeted: str | None = None) -> int:
     """Derender-then-execute reader over each method's selections (CPU; transcripts cached).
+    ``targeted``: a ``targeted-read`` run; its per-(question, chart) transcripts replace the chart's full table.
     ``change_charts``: the post-hoc reading of OWID "Change in" charts (``table_reader.CHANGE_CHART``).
     ``answer_parse``: an ``answer-parse`` run, whose programs replace the reader's wording patterns."""
     from chord.evaluation.reader import grade
@@ -922,16 +924,21 @@ def run_table_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: 
     create_run(data_root, out_rel, owner, {"dataset": dataset_rel, "eval": eval_rel, "split": split,
                                            "methods": list(sels), "derender": derender_rel,
                                            "ocr": ocr_rel, "change_charts": change_charts,
-                                           "answer_parse": answer_parse}, ds.dataset_hash)
+                                           "answer_parse": answer_parse, "targeted": targeted}, ds.dataset_hash)
     programs = ({r["question"]: r["program"] for r in read_jsonl(data_root.path(f"{answer_parse}/parses.jsonl"))}
                 if answer_parse else {})
+    per_q = ({(r["question_id"], r["chart_id"]): r["text"]
+              for r in read_jsonl(data_root.path(f"{targeted}/replies.jsonl"))} if targeted else {})
+    n_full: dict[str, int] = {}  # per method: selected charts read from the full table (no targeted reply)
     results = {}
     for method, sel in sels.items():
         rows = []
         for q in qs:
             ids = sel.get(q.question_id, [])
-            res = answer(q.question, [tables[c] for c in ids], [texts[c] for c in ids], change_charts=change_charts,
-                         program=programs.get(q.question))
+            if targeted:
+                n_full[method] = n_full.get(method, 0) + sum((q.question_id, c) not in per_q for c in ids)
+            res = answer(q.question, [per_q.get((q.question_id, c), tables[c]) for c in ids], [texts[c] for c in ids],
+                         change_charts=change_charts, program=programs.get(q.question))
             g = grade(res["answer"], q, labels) if res["answer"] else {
                 "raw": "", "parsed": None, "correct": False, "correct_lenient": False}
             rows.append({"question_id": q.question_id, "method": method, "answer_type": q.answer_type,
@@ -942,7 +949,7 @@ def run_table_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: 
         results[method] = rows
     groups = [r["lineage_group"] for r in results["gold_evidence"]]
     base_name = next(m for m in methods if m == "top2" or m.endswith("_top2"))  # evaluate-sets: "top2"
-    report = {"split": split, "n_questions": len(qs), "methods": {}}
+    report = {"split": split, "n_questions": len(qs), "methods": {}, "targeted_fallback_charts": n_full}
     for method, rows in results.items():
         e = {k: group_bootstrap([float(r[k]) for r in rows], groups, seed=seed)
              for k in ("correct", "correct_lenient")}
@@ -1044,6 +1051,78 @@ def run_reader_qa(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel:
     for m, e in report["methods"].items():
         print(f"{m:70s} acc {e['correct']['mean']:.3f} [{e['correct']['lo']:.3f},{e['correct']['hi']:.3f}] "
               f"lenient {e['correct_lenient']['mean']:.3f} by_type {e['by_answer_type']}")
+    return 0
+
+
+def run_targeted_read(data_root: DataRoot, dataset_rel: str, eval_rel: str, out_rel: str, owner: str, *,
+                      methods: list[str], model_id: str, names_derender: str, names_ocr: str,
+                      answer_parse: str | None = None, split: str = "test", batch_size: int = 8,
+                      max_new_tokens: int = 160, offline: bool = False, adapter: str | None = None) -> int:
+    """Question-conditioned chart reading (``chord/evaluation/targeted_read.py``): one VLM reply per (question,
+    selected chart) for the given methods' selections and the reference charts, cached in ``replies.jsonl`` so an
+    interrupted run resumes. The countries to read are the chart's labels in ``names_derender`` (a full-table
+    transcript) and ``names_ocr`` that the question mentions. ``adapter``: a LoRA run dir (``scripts/table_lora.py``)
+    loaded on ``model_id`` and merged. ``table-qa --targeted`` reads it."""
+    from PIL import Image
+
+    from chord.evaluation.reader import VLMReader
+    from chord.evaluation.targeted_read import PROMPT_HASH, build_prompt, named_series, needed_years, to_table
+    from chord.io import read_jsonl
+    from chord.retrieval.ocr_optional import VLMTranscriber, load_ocr
+
+    out = data_root.path(out_rel)
+    if (out / "run.json").exists() and read_json(out / "run.json")["status"] == "completed":
+        print(f"{out_rel} already complete")
+        return 0
+    ds = load_dataset(data_root, dataset_rel)
+    qs = {q.question_id: q for q in ds.questions if q.split == split}
+    programs = ({r["question"]: r["program"] for r in read_jsonl(data_root.path(f"{answer_parse}/parses.jsonl"))}
+                if answer_parse else {})
+    pairs = {(qid, c) for qid, q in qs.items() for c in q.gold_chart_ids}
+    for m in methods:
+        for r in read_jsonl(data_root.path(f"{eval_rel}/{split}/selections/{m}.jsonl")):
+            if r["question_id"] in qs:
+                pairs |= {(r["question_id"], c) for c in r["selected_chart_ids"]}
+    params = {"dataset": dataset_rel, "eval": eval_rel, "split": split, "methods": methods, "model_id": model_id,
+              "names_derender": names_derender, "names_ocr": names_ocr, "answer_parse": answer_parse,
+              "prompt_hash": PROMPT_HASH, "max_new_tokens": max_new_tokens, "n_pairs": len(pairs)}
+    if adapter:  # only when set, so earlier runs resume with their params
+        params["adapter"] = adapter
+    corpus = ds.store.public_corpus()
+    full, ocr = load_ocr(data_root, names_derender, corpus), load_ocr(data_root, names_ocr, corpus)
+    if not (out / "run.json").exists():
+        create_run(data_root, out_rel, owner, params, ds.dataset_hash)
+    elif read_json(out / "run.json")["params"] != params:
+        raise RunExistsError(f"{out_rel} was started with other parameters")
+    cache = out / "replies.jsonl"
+    done = {(r["question_id"], r["chart_id"]) for r in read_jsonl(cache)} if cache.exists() else set()
+    todo = sorted(pairs - done)
+    print(f"{len(pairs)} (question, chart) pairs, {len(done)} cached, {len(todo)} to read", flush=True)
+    tr = VLMTranscriber(model_id, offline=offline)
+    if adapter:
+        from peft import PeftModel
+
+        tr.model = PeftModel.from_pretrained(tr.model, data_root.path(adapter)).merge_and_unload().eval()
+    reader = VLMReader(tr)
+    t0 = time.perf_counter()
+    for b in range(0, len(todo), batch_size):
+        batch = todo[b:b + batch_size]
+        prompts, imgs, names = [], [], []
+        for qid, cid in batch:
+            q = qs[qid]
+            names.append(named_series(q.question, full[cid], ocr[cid]))
+            prompts.append(build_prompt(q.to_public(), names[-1], needed_years(q.question, programs.get(q.question))))
+            with Image.open(data_root.path(ds.store.chart(cid).image_path)) as im:
+                imgs.append([im.convert("RGB")])
+        replies = reader.answer(prompts, imgs, max_new_tokens=max_new_tokens)
+        with open(cache, "a") as f:
+            for (qid, cid), raw, nm in zip(batch, replies, names):
+                f.write(json.dumps({"question_id": qid, "chart_id": cid, "names": nm, "raw": raw,
+                                    "text": to_table(raw, nm)}) + "\n")
+        if (b // batch_size) % 25 == 0:
+            print(f"{b + len(batch)}/{len(todo)} read, {time.perf_counter() - t0:.0f}s", flush=True)
+    finalize_run(data_root, out_rel, "completed", metrics={"n_pairs": len(pairs),
+                                                           "seconds": round(time.perf_counter() - t0, 1)})
     return 0
 
 

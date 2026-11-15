@@ -1,4 +1,4 @@
-# Plan for the next node (updated 2026-11-12 on sg035, job 1199373, account sachinde; previously sg040 / sislam76)
+# Plan for the next node (updated 2026-11-14 on sg002, job 1364365, account mdalwai; previously sg035 / sachinde)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
 to "Round 8". This file covers only what to do next, in order. The status of every item is in the tables below.
@@ -20,7 +20,7 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
    active window's index and fails). Run `squeue -j $SLURM_JOB_ID -o %L` first, and don't start a job that can't
    finish before the allocation ends.
 3. **Sanity checks.**
-   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 205 passed, 2 skipped (sg035, 2026-11-12).
+   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 209 passed, 2 skipped (sg002, 2026-11-14).
    - Run `nvidia-smi`, and check the job's memory limit: `sacct -j $SLURM_JOB_ID --format=ReqMem`. sg008 had
      80 GB, far below the node's 503 GB (see Gotchas).
 4. **Bookkeeping.** `ledger/allocations.jsonl` is absent from this repo copy, so no window's hours have been
@@ -43,6 +43,7 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
 | Visual first stage, answer parse (sg236) | BM25 + ColQwen2 pools, cascade at the ceiling on 10 of 12 sets; LLM question parse for the reader | Report "Extraction with a learned fallback" |
 | Dense real charts (sg025, sg040) | OWID, 8 countries × 10 years: fused-pool cascade 0.997 / 0.968 over three reader seeds (ceiling 0.999 / 1.000); answers 0.557 / 0.573 on reference charts. Paraphrased: cascade 0.992 / 0.963 | Report "Dense charts" |
 | Dense value reading (sg040) | LoRA on dense charts 0.545 / 0.579, 32B tables 0.470 / 0.489, 1.5x resolution, 'precise' prompt, direct VLM answering: none beats the 15-value reader (0.557 / 0.573) | Report "Dense value reading" |
+| Question-conditioned reading (sg002) | Base 7B reads only the needed cells: dense 0.571 / 0.604 vs bar 0.551 / 0.568 (cells 0.64–0.68 → 0.80–0.85 within 5%); **bar met on B only**. Costs 0.03–0.07 on clean tracks (dense-specific) | Report "Question-conditioned reading of dense charts" |
 | Second renderer, N = 2 (sg040) | Learned alone 0.415 → 0.770 / 0.205 → 0.775 with two labelled lineages; cascade unchanged 0.964 / 0.970 | Report "Second renderer with two labelled lineages" |
 | Composable Recall@k, Alignment-F1 (sg035) | Built (`composable-metrics`), 24 runs: twins cut relevance-only CR to ≤ 0.11 with the reference set in the pool for 0.94–1.00; candidate join / cascade at or near the ceiling; learned models' calibrated acceptance fails off-domain | Report "Composable Recall@k and Alignment-F1" |
 | Stage B / C of main.tex (sg045, sg236) | Listwise: small gain, 0.716 vs 0.471 at N = 2; caption dropout: none; GRPO: negative | Report, same section |
@@ -92,6 +93,28 @@ main.tex. What main.tex proposes, what exists, and what the evidence says to bui
 | Stage C (GRPO with a frozen reader) | Not built (stretch) | Answers are reader-bound; table-qa exists as a reward |
 | Scale (100k–500k charts), Plotly / Vega-Lite renderers | ~1k charts per dataset; our renderer, OWID's, and a second house renderer (sg236) | Renderer conventions (index axes) drive the extraction failures |
 | Real-harvested track (1–2k human questions) | T4a (automatic GT) only; T4b unstarted | The decisive test of the claim |
+
+**sg002 (read this first): question-conditioned reading fixes most dense cell reading but meets the bar on Stage B only.**
+- **Tool.** `targeted-read` (`chord/evaluation/targeted_read.py`) asks the VLM for only the cells a question needs on one selected chart:
+  the chart's own series labels that the question mentions (from its full-table transcript and OCR) × the years of the LLM answer parse.
+  The reply becomes a table for the unchanged reader via `table-qa --targeted`; `--adapter` loads a table LoRA. Analysis:
+  `scripts/targeted_cells.py` (needed-cell accuracy), `scripts/targeted_tracks.py --tag 7b|lora` (answers per track).
+- **Dense.** Base 7B: needed cells within 5% 0.64 / 0.68 → 0.80 / 0.85; answers 0.571 / 0.604 vs the bar 0.551 / 0.568. The pre-registered
+  rule (both stages) is **not met**: B +0.035 [0.004, 0.065], A +0.021 [−0.016, 0.058]. 32B targeted is worse (0.552 / 0.551), LoRA
+  targeted similar (0.564 / 0.608). Paraphrased questions: 0.574 / 0.607. Three reader seeds: 0.572 / 0.604 (bar readers 0.557 / 0.573).
+- **Not a general reader.** On clean WDI / publisher-holdout tracks base-7B targeting costs 0.04–0.07 (LoRA 0.01–0.05), T4a 0, house
+  renderer 0 (prediction held). Every non-dense reference chart has ≤ 3 transcribed series, dense 4 or 8: a series-count router is the
+  natural design (threshold seen post hoc; not built).
+- **What caps dense answers.** Gap questions (196 / 679 per stage) under the strict 2% tolerance; lenient +0.05 on both stages (post hoc).
+- **Next (none started).**
+  - If the team wants the dense result as a method: build the router (`table-qa --targeted-min-series 4`) and pre-register it on a new
+    dense split or renderer before running; do not tune on the current test split.
+  - Decide whether the gap-question tolerance (2% of an 11-point gap ≈ ±0.23) is the intended grade for differences of two read values.
+  - sg035's two small items still stand (`SelectionRecord.predicted_alignment`; metric definitions).
+- **GPU left idle from 07:00 (about 2 h) on purpose.** Every planned question was answered; more dense-reader variants on the same test
+  split would be tuning against the bar.
+- **Handoff.** Nothing committed on sg002; the working tree is copied to `/scratch/wjalal/chord/handoff_sg002` (patch on `5e8a5a9`,
+  untracked tarball, README).
 
 **sg035 (read this first): main.tex's structural measures exist.**
 - **Tool.** `composable-metrics --eval-dir runs/<eval run>` computes Composable Recall@k and Alignment-F1 post hoc for every method of an
@@ -472,6 +495,11 @@ Next, in order:
 
 ## Gotchas found so far
 
+- **End guards must test `report.json` as well as `report.md`.** `table-qa` and `reader-qa` write only `report.json`, so
+  sg040's guard (`q_ENDG_guard.sh`) renamed 32 *finished* answer runs to `*_INVALID_cutoff`, including the dense
+  reference-chart baseline `tableqaap_*`. sg002 restored them: each had `status: completed`, a `report.json`, and an end
+  time before the guard fired. The list is in `runs/logs/restore_mislabelled_cutoff_mdalwai.done.log`. A guard should
+  rename only directories whose `run.json` status is not `completed`.
 - **LoRA adapter weights are owner-only.** `safetensors` wrote every sg020 `adapter_model.safetensors` with mode 0600, so
   other accounts cannot load the adapters (sislam76 on sg010: "No such file"). Fix from the owning account:
   `chmod g+rw /scratch/wjalal/chord/runs/lora_*/adapter_model.safetensors`. `schema_lora.py` / `table_lora.py` now

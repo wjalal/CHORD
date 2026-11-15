@@ -585,6 +585,25 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
 - **`llm32b_v2_denseb_rrf_k40` finished** (sg035, lane LF2, `q_LF2_denseb_resume.sh`, 6.5 h on the GPU): the 32B
   reranker on the dense bridge's fused pools (sg040 had cached no reply). Strict success 0.582 [0.528, 0.639]: 2-chart
   0.647, 3-chart 0.053, with 153/679 fallbacks. The cascade gets 0.968 and top-2 0.175.
+- **Question-conditioned ("targeted") reading** (sg002, mdalwai; `chord/evaluation/targeted_read.py`, `targeted-read [--adapter]`,
+  `table-qa --targeted`, `scripts/targeted_{cells,tracks}.py`, `tests/test_targeted_read.py`; lanes TR, TR32, TRE, TRE32, TRX, TRXE, TRL, TRLE,
+  TRP, TRPE; runs `targeted{7b,32b,lora}_*`, `tableqatg{7b,32b,lora}_*`). The VLM sees one selected chart and is asked only for the cells
+  the question needs (the chart's own series labels that the question mentions × the years of its LLM answer parse); the reply becomes a
+  table for the unchanged reader. Dense reference-chart answers: base 7B 0.571 / 0.604 against the bar's 0.551 / 0.568 (paired +0.021
+  [−0.016, 0.058] / +0.035 [0.004, 0.065]); needed cells within 5% 0.644 / 0.677 → 0.798 / 0.848. **The pre-registered bar (both stages)
+  is not met: B only.** The 32B targeted reader is worse (0.552 / 0.551). Gap questions (196 / 679 per stage) cap the answers under the
+  strict 2% tolerance; lenient +0.05 on both stages (post hoc). **Dense-specific:** on the clean WDI, publisher-holdout and T4a tracks the
+  base-7B targeted reads cost 0.03–0.07 (WDI A −0.073 [−0.134, −0.019], publisher holdout A −0.060 [−0.095, −0.021]; T4a within CI),
+  because the frozen LoRA's full tables of 1–3-series charts are already more accurate (WDI needed cells 0.910 vs 0.840). Clean-track
+  reference charts all have ≤ 3 series in the LoRA transcript and dense ones 4 or 8 (one dense-bridge chart 2), so a series-count router
+  would take the targeted numbers on dense and the full-table numbers elsewhere (threshold seen post hoc; not run).
+  Targeting with the frozen table LoRA (`--adapter runs/lora_table7b_owidg_zs_r42`) loses less on clean tracks (publisher holdout A −0.009,
+  T4a 0.000, WDI A −0.044) but helps nowhere off dense; dense 0.564 / 0.608, again B only. Paraphrased dense questions: 0.574 / 0.607 (same
+  verdict). Held-out house renderer (1–3 series; no-gain prediction written before the read): −0.022 [−0.058, 0.014] / −0.003 [−0.038,
+  0.035], prediction holds. Over the three reader seeds (series names and selections from each seed's run) the base-7B targeted answers are 0.572 / 0.604 (seeds 0.571–0.573 / 0.602–0.605) against the bar readers' 0.557 / 0.573; same verdict. (lanes TRS, TRSE.)
+  Also on sg002: sg040's end guard had renamed 32 finished answer runs to `*_INVALID_cutoff` (it checked only `report.md`); each was
+  verified complete and restored (`runs/logs/restore_mislabelled_cutoff_mdalwai.done.log`; Gotcha in NEXT_NODE_PLAN). Tests: 209 passed,
+  2 skipped.
 - **Dense value reading** (sg040; `loratabledense7b_r*`, `vlmtable32b_*`): a LoRA table reader trained on dense charts (answers 0.545 / 0.579) and the 32B
   as a table reader (0.470 / 0.489) do not beat the 15-value reader (0.557 / 0.573); about 60% of cells are read within 5% by every reader. 1.5x resolution
   (0.480 / 0.524), the 'precise' prompt (0.513 / 0.517) and direct VLM answering (`reader-qa`, 32B 0.482 / 0.489, 7B 0.443 / 0.446) do not either.

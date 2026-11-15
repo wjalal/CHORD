@@ -908,6 +908,87 @@ rows).**
       derender-then-execute. About 60% of displayed values are read within
       5%, whichever reader: the limit is the VLMs' value reading on crowded lines, not their adaptation. Adaptation helps answers (+0.07) without raising
       cell accuracy, so its gain is probably in the table's structure (labels, years) rather than the values (not tested).
+  - **Question-conditioned reading of dense charts** (sg002, mdalwai; `chord/evaluation/targeted_read.py`, `targeted-read`, `table-qa --targeted`,
+    `scripts/targeted_cells.py`; lanes TR, TR32, TRE, TRE32; runs `targeted{7b,32b}_dense{,b}`, `tableqatg{7b,32b}_*`).
+    - **What changes.** Every reader above transcribes the whole chart. Here the frozen VLM sees one selected chart and reads only the cells the
+      question needs: the countries it names, in the years its program uses. The countries are the chart's own series labels (from the 15-value
+      reader's table and the OCR) that the question mentions, and the years come from the LLM answer parse. The reply is one line per value,
+      turned into the usual table for the unchanged reader, with the same settings as the bar (LLM answer parse, `--change-charts`).
+    - **Bar.** The same pre-registered bar as above applies, fixed on sg040.
+    - **Results.** Reference-chart answers, with "within 5%" measured on the cells each reference program needs (not every cell, as in the
+      column above):
+
+    | Reader (frozen) | Answers A | Answers B | Paired vs bar, A / B | Lenient A / B | Needed cells within 5%, A / B |
+    |---|---:|---:|---:|---:|---:|
+    | Bar: 7B + LoRA from 15-value charts, full table | 0.551 [0.523, 0.579] | 0.568 [0.540, 0.598] | | 0.599 / 0.638 | 0.652 / 0.737 |
+    | 7B, full table | 0.485 | 0.508 | | 0.530 / 0.560 | 0.644 / 0.677 |
+    | **7B, targeted** | **0.571** [0.540, 0.601] | **0.604** [0.578, 0.629] | +0.021 [−0.016, 0.058] / +0.035 [0.004, 0.065] | 0.651 / 0.688 | **0.798 / 0.848** |
+    | 32B, full table | 0.470 | 0.489 | | | 0.618 / 0.677 |
+    | 32B, targeted | 0.552 [0.530, 0.576] | 0.551 [0.522, 0.580] | +0.001 / −0.018 | | 0.721 / 0.797 |
+
+    Zero-shot cascade selections (seed 42) answer 0.595 / 0.596 with the targeted 7B, against 0.548 / 0.582 with the bar's reader.
+    - **The bar is met on Stage B only.** The targeted 7B is +0.036 over 0.568 on B, more than the CI. On A it is +0.020, within the CI, and the
+      paired difference's CI includes zero. So the pre-registered rule (both stages) is not met.
+    - **Targeting fixes most of the cell reading.** The frozen 7B goes from 0.644 / 0.677 of the needed cells within 5% (full table) to 0.798 /
+      0.848, with median relative error 0.033 → 0.021 on A. The 32B gains too (0.618 → 0.721) but stays below the 7B, as it does for full tables.
+    - **What still caps answers is the numeric tolerance (post hoc).** Gap questions ("how large was the female-minus-male gap") are 196 of 679 per
+      stage. They are graded correct within max(0.1, 2% of the answer), about ±0.23 points for an 11-point gap between two values near 80. Every
+      reader gets 5–11% of them right; the targeted 7B gets 0.077 / 0.112, against 0.056 / 0.051 for the bar. Under the stored lenient grade
+      (max(0.5, 10%)) it gets 0.352 / 0.403 against 0.224 / 0.291, and overall answers 0.651 / 0.688 against 0.599 / 0.638. The paired lenient
+      difference is +0.052 [0.016, 0.088] on A and +0.050 [0.010, 0.087] on B. The lenient grade was not the pre-registered metric.
+    - **Caveat.** The names come from the 15-value reader's table and the OCR, both read from the chart's pixels, and only names that appear in the
+      question are asked for. A chart whose labels both miss falls back to "every country named in the question".
+    - **Dense-specific, not a general reader (lanes TRX, TRXE; `targeted7b_<eval run>`, `tableqatg7b_<eval run>`;
+      `scripts/targeted_tracks.py`).** The same frozen 7B targeted reads, given to each track's frozen-pipeline reader (`tableqaap_*` settings),
+      on every other track. Reference-chart answers, full LoRA table → targeted, with the paired difference:
+
+    | Track | n | Answers | Paired difference | Lenient | Cascade (s42) |
+    |---|---:|---|---|---|---|
+    | Clean WDI v1, A | 206 | 0.748 → 0.675 | −0.073 [−0.134, −0.019] | 0.874 → 0.791 | 0.786 → 0.626 |
+    | Clean WDI v1 bridge, B | 206 | 0.738 → 0.694 | −0.044 [−0.101, 0.010] | 0.869 → 0.830 | 0.714 → 0.592 |
+    | Publisher holdout, A | 756 | 0.728 → 0.668 | −0.060 [−0.095, −0.021] | 0.837 → 0.775 | 0.724 → 0.667 |
+    | Publisher holdout bridge, B | 756 | 0.745 → 0.688 | −0.057 [−0.091, −0.024] | 0.840 → 0.775 | 0.700 → 0.660 |
+    | T4a (OWID grapher), A | 440 | 0.686 → 0.657 | −0.030 [−0.073, 0.018] | 0.761 → 0.759 | 0.670 → 0.691 |
+    | T4a, B | 440 | 0.691 → 0.686 | −0.005 [−0.039, 0.027] | 0.791 → 0.770 | 0.702 → 0.723 |
+    | Dense, A | 679 | 0.551 → 0.571 | +0.021 [−0.016, 0.058] | 0.599 → 0.651 | 0.548 → 0.595 |
+    | Dense, B | 679 | 0.568 → 0.604 | +0.035 [0.004, 0.065] | 0.638 → 0.688 | 0.582 → 0.596 |
+
+    The T1-paraphrase variants of the WDI, publisher-holdout and T4a tracks match their originals to within 0.007 and are left out (all in
+    `scripts/targeted_tracks.py`'s output). Targeting hurts where the LoRA's full table is already accurate. On WDI v1 the LoRA's full tables
+    get 0.910 of the needed cells within 5%, and the base 7B's targeted reads get 0.840. On T4a the targeted reads are the more accurate ones
+    (0.806 against 0.721), yet answers do not move. So targeting with the *base* 7B is a dense-chart reader, not a replacement for the frozen
+    reader.
+    - **Targeting with the frozen table LoRA** (lanes TRL, TRLE; `targeted-read --adapter runs/lora_table7b_owidg_zs_r42`, the adapter behind
+      every frozen `loratable7b_*` transcript, merged; runs `targetedlora_*`, `tableqatglora_*`). Asked for after seeing the table above, to
+      test whether the clean-track loss is the base model's reading. Reference-chart answers, full LoRA table → LoRA targeted:
+
+    | Track | Answers | Paired difference | Cascade (s42) |
+    |---|---|---|---|
+    | Clean WDI v1, A / bridge B | 0.748 → 0.704 / 0.738 → 0.684 | −0.044 [−0.104, 0.020] / −0.053 [−0.133, 0.020] | 0.786 → 0.689 / 0.714 → 0.665 |
+    | Publisher holdout, A / bridge B | 0.728 → 0.718 / 0.745 → 0.716 | −0.009 [−0.040, 0.026] / −0.029 [−0.061, 0.001] | 0.724 → 0.704 / 0.700 → 0.697 |
+    | T4a, A / B | 0.686 → 0.689 / 0.691 → 0.691 | +0.002 [−0.037, 0.043] / +0.000 [−0.032, 0.032] | 0.670 → 0.673 / 0.702 → 0.714 |
+    | Dense, A / B | 0.551 → 0.564 / 0.568 → 0.608 | +0.013 [−0.020, 0.047] / +0.040 [0.015, 0.066] | 0.548 → 0.577 / 0.582 → 0.601 |
+
+    The LoRA loses less than the base 7B on the clean tracks, but nowhere does targeting beat its own full table off the dense track. On dense
+    it reads fewer needed cells within 5% than the base 7B (A: 0.765 against 0.798; full LoRA table 0.652) and gives the same verdict
+    against the bar: met on B, not on A. On WDI v1 the LoRA's targeted reads leave 4.3% of needed cells missing (full table 0.0%) and get
+    0.861 within 5% (full 0.910). The lost questions are mostly argmax / gap questions over 3-series charts, where values such as 76.4 against
+    74.5 must be read to a few tenths, plus occasional reads of the wrong line.
+    - **Reader seeds** (lanes TRS, TRSE; `targeted7b_*_r4{3,4}_*`). The series names and the selections come from each reader seed's
+      evaluation run (the bar's reader has three LoRA seeds). Base 7B targeted, reference charts: A 0.571 / 0.573 / 0.573 (mean 0.572), B
+      0.604 / 0.602 / 0.605 (mean 0.604), against the full-table readers' 0.551 / 0.560 / 0.561 (0.557) and 0.568 / 0.566 / 0.585 (0.573).
+      Zero-shot cascade (s42 selection of each reader seed's run): 0.559 → 0.595 on A, 0.575 → 0.601 on B (seed means). Same verdict.
+    - **Paraphrased dense questions** (lanes TRP, TRPE; `targeted7b_*dense*_para_*`). The names to read come from the paraphrased question.
+      Base 7B, reference charts: A 0.551 → 0.574 (+0.024 [−0.013, 0.059]), B 0.568 → 0.607 (+0.038 [0.007, 0.068]), lenient 0.652 / 0.686;
+      within 0.003 of the original wording. Same verdict: B clears the bar, A does not.
+    - **When targeting helps (post hoc).** Every clean, publisher-holdout and T4a reference chart has 1–3 series in its frozen LoRA transcript;
+      dense charts have 4 or 8 (one dense-bridge chart has 2). A router that reads charts with ≥ 4 transcribed series by targeting and the rest
+      from the full table would therefore score the targeted numbers on dense and the full-table numbers elsewhere. The threshold was seen
+      after the results; it was not run as a method.
+    - **Held-out check on the house renderer** (lanes TRH, TRHE; prediction written in `q_TRH_targeted_house.sh` before any read). House
+      reference charts have 1–3 transcribed series, so the prediction was no gain: paired difference ≤ 0 or a CI including 0 on both stages.
+      Base 7B, reference charts: A 0.858 → 0.836 (−0.022 [−0.058, 0.014]), B 0.844 → 0.841 (−0.003 [−0.038, 0.035]); cascade 0.773 → 0.767
+      / 0.778 → 0.775. The prediction holds.
   - **Stage B training and Stage C** (sachinde sg045 trained; evaluated sg236, lane SBE, `evalsets_sbc_*`). Strict success, 3 seeds:
 
     | Set model | Clean v1 bridge | Clean OWID bridge | T4a B zero-shot | T4a B, N = 2 |
@@ -1711,6 +1792,7 @@ from the current repo copy.
 | 6 | sislam76 | sg033, 66719962 | 17 | 12.1 h‡ | 14.2 h‡ |
 | 7 | sachinde | sg015, 66828835 | 50 | 12.6 h§ | 13.3 h§ |
 | — | sachinde | sg035, 1199373 | 35 | 9.2 h¶ | 6.5 h¶ |
+| — | mdalwai | sg002, 1364365 | 64 | 6.7 h‖ | 7.5 h‖ |
 
 \* Counted at 00:00 MST on 2026-10-26, with `llm32b_v2_pubbridge_k40` still running (it finished at 01:35 MST) and the job due to end at
 about 02:10. The count includes the two `_INVALID` reranker runs.
@@ -1732,6 +1814,10 @@ and the only wait watched for its images.
 sg015 and sg035 (sg027, sg020, sg010, sg045, sg236, sg025, sg040) are not yet counted here, so this row is not
 numbered. The window ran the 32B reranker on the dense bridge (6.5 h, the GPU's only job) and the CPU-only
 `composable-metrics` runs, including the two `_INVALID` ones.
+
+‖ Counted at 07:05 MST on 2026-11-14, about 2.2 h before the job ended, with all runs finished. The window ran question-conditioned
+reading (`targeted-read`, 7B / 32B / LoRA, about 5.5 h of GPU) and its CPU `table-qa --targeted` answers. The 32 answer runs that were restored
+from `_INVALID_cutoff` keep their original jobs and are not counted here. No GPU job was queued after 07:00, by choice (see NEXT_NODE_PLAN "sg002").
 
 - Window 1 alone: the first preliminary pipeline (4 encodes, OCR of 360 charts, 30 pair trainings, 9 evaluations)
   took about 0.41 h of job wall time, inside an interactive allocation held for about 3.2 h.

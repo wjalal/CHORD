@@ -408,7 +408,19 @@ def cmd_table_qa(args) -> int:
 
     return run_table_qa(dr, args.dataset, args.eval_dir, args.output_dir, args.owner,
                         methods=args.method, derender_rel=args.derender, ocr_rel=args.ocr,
-                        split=args.split, change_charts=args.change_charts, answer_parse=args.answer_parse)
+                        split=args.split, change_charts=args.change_charts, answer_parse=args.answer_parse,
+                        targeted=args.targeted)
+
+
+def cmd_targeted_read(args) -> int:
+    dr = _open(args)
+    from chord.jobs import run_targeted_read
+
+    return run_targeted_read(dr, args.dataset, args.eval_dir, args.output_dir, args.owner, methods=args.method or [],
+                             model_id=args.model_id, names_derender=args.names_derender, names_ocr=args.ocr,
+                             answer_parse=args.answer_parse, split=args.split,
+                             batch_size=args.batch_size, max_new_tokens=args.max_new_tokens, offline=args.offline,
+                             adapter=args.adapter)
 
 
 def cmd_composable_metrics(args) -> int:
@@ -891,6 +903,24 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--split", default="test")
     s.set_defaults(fn=cmd_composable_metrics)
 
+    s = sub.add_parser("targeted-read", help="question-conditioned chart reading for table-qa --targeted (GPU)")
+    _add_storage(s)
+    s.add_argument("--dataset", required=True)
+    s.add_argument("--eval-dir", required=True)
+    s.add_argument("--method", action="append", default=None, help="selections to read (reference charts always)")
+    s.add_argument("--model-id", default="Qwen/Qwen2.5-VL-7B-Instruct")
+    s.add_argument("--adapter", default=None, help="LoRA run dir (scripts/table_lora.py) merged into --model-id")
+    s.add_argument("--names-derender", required=True, help="full-table derender run: the chart's series labels")
+    s.add_argument("--ocr", required=True, help="ocr run: more series labels (legend lines)")
+    s.add_argument("--answer-parse", default=None, help="answer-parse run: the years each question needs")
+    s.add_argument("--split", default="test")
+    s.add_argument("--batch-size", type=int, default=8)
+    s.add_argument("--max-new-tokens", type=int, default=160)
+    s.add_argument("--offline", action="store_true")
+    s.add_argument("--output-dir", required=True)
+    s.add_argument("--owner", required=True)
+    s.set_defaults(fn=cmd_targeted_read)
+
     s = sub.add_parser("table-qa", help="derender-then-execute reader on each method's selections")
     _add_storage(s)
     s.add_argument("--dataset", required=True)
@@ -901,6 +931,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--split", default="test")
     s.add_argument("--output-dir", required=True)
     s.add_argument("--owner", required=True)
+    s.add_argument("--targeted", default=None,
+                   help="targeted-read run: its per-(question, chart) transcripts replace the full tables")
     s.add_argument("--answer-parse", default=None, help="answer-parse run: its programs replace the wording patterns")
     s.add_argument("--change-charts", action="store_true",
                    help="post hoc: read OWID \"Change in\" charts (percent change since the first year) as an index")
