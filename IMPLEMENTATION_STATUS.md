@@ -585,6 +585,11 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
 - **`llm32b_v2_denseb_rrf_k40` finished** (sg035, lane LF2, `q_LF2_denseb_resume.sh`, 6.5 h on the GPU): the 32B
   reranker on the dense bridge's fused pools (sg040 had cached no reply). Strict success 0.582 [0.528, 0.639]: 2-chart
   0.647, 3-chart 0.053, with 153/679 fallbacks. The cascade gets 0.968 and top-2 0.175.
+- **Edge-case human review** (2026-11-24, sislam76, no GPU; `scripts/edge_case_review_pack.py`,
+  `scripts/edge_case_review_import.py`, `reports/edge_cases/review_key.csv`). A blind pack (45 unique items, shuffled, no labels)
+  went to two outside reviewers; `edge_cases.csv` now has `human_verdict` / `notes` for all 51 cases. Agreement with the oracle
+  39 / 45 items: 3 legend occlusions and 1 unreadable flat line that the provenance oracle cannot see, and 2 reviewer misses of
+  "total" measure swaps.
 - **Question-conditioned ("targeted") reading** (sg002, mdalwai; `chord/evaluation/targeted_read.py`, `targeted-read [--adapter]`,
   `table-qa --targeted`, `scripts/targeted_{cells,tracks}.py`, `tests/test_targeted_read.py`; lanes TR, TR32, TRE, TRE32, TRX, TRXE, TRL, TRLE,
   TRP, TRPE; runs `targeted{7b,32b,lora}_*`, `tableqatg{7b,32b,lora}_*`). The VLM sees one selected chart and is asked only for the cells

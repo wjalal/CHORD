@@ -167,7 +167,32 @@ Presentation material built from these runs (analysis only; it reads provenance)
 
 - `figures/demo_panel.png`: one question, three selectors and the executed answers.
 - `figures/gallery/*.png`: nine success and failure cases (`scripts/failure_gallery.py`).
-- `edge_cases/edge_cases.{md,csv}`: 51 stratified sets awaiting a human verdict (`scripts/edge_case_sheet.py`).
+- `edge_cases/edge_cases.{md,csv}`: 51 stratified sets with the oracle's verdict and a human verdict (`scripts/edge_case_sheet.py`).
+
+**Human review of the oracle's edge cases** (2026-11-24; `scripts/edge_case_review_{pack,import}.py`, key
+`edge_cases/review_key.csv`). Two reviewers outside the project judged a blind pack. They saw the question and the
+images only, with no verdict, twin type or ids, in shuffled order and with shuffled chart order. The question was:
+"could these charts, together, answer the question?" The 51 cases are 45 unique items (6 cases appear in both the
+v1 and bridge sheets). One reviewer took items 1–22 and the other 23–45, so there is no inter-reviewer agreement.
+
+- **Agreement with the oracle: 39 / 45 items** (42 / 51 cases). Reviewer 1: 18 / 22; reviewer 2: 21 / 23. Full
+  agreement on chart-type variants, log axes, bridge unions, entity splits, time slices and invalid index charts.
+- **The 6 disagreements, checked against the images.** The oracle is right on its own terms (is the needed data in
+  the set?) in all 6, but 4 point to something it cannot see:
+  - **The legend covers a needed point (3 items).** Costa Rica's 2020 point in an index chart (E13 = E40, human
+    "no"); Nicaragua's 2020 point in a months-unit chart (E27, "no"); San Marino's 2016 point, partly (E08,
+    "can't tell"). The renderer can place the legend over data, and the provenance oracle validates values, not
+    pixels.
+  - **Unreadable at the chart's scale (1 item).** Turkmenistan's female rate (about 3%) is drawn as a flat line on a
+    0–40% axis, so its 2016–2020 percentage change can't be read (E15 = E42, "can't tell").
+  - **Reviewer misses (2 items).** A measure-swap chart titled "… total" was accepted as the male series (E21 = E47,
+    E46). Both answers came without notes, from the same reviewer. The other reviewer caught all three "total"
+    swaps they saw. Measure swaps are the twin type humans miss most here (3 / 5 items agree).
+- **What this means.** The oracle's verdicts hold as statements about data availability, but "valid" does not
+  guarantee that a reader can read the values: occlusion and scale make 4 of 45 items (9%) unanswerable or
+  unclear from the pixels. This is the same gap that "Where the remaining answer gap comes from" and the dense-chart
+  sections measure with VLM readers. Legend placement is a renderer fix (place the legend outside the plot area or
+  in empty space) if the team wants it.
 
 ![Demo](figures/demo_panel.png)
 

@@ -237,6 +237,14 @@ the presentation outputs in `CHORD_implementation_plan.md` §11. This is CPU wor
    stratified sets (11 strata: twin type × oracle verdict, plus bridge unions) built by
    `scripts/edge_case_sheet.py`. **A team member has to fill `human_verdict` / `notes`**; then report the agreement
    and the disagreements.
+   - 2026-11-23: handed to an outside reviewer as a blind pack (`scripts/edge_case_review_pack.py` →
+     `/scratch/wjalal/chord/edge_case_review{,.zip}`): 45 unique items (6 duplicate cases merged), shuffled, no oracle
+     labels. The item → case key is `reports/edge_cases/review_key.csv`. When the answers CSV comes back, run
+     `scripts/edge_case_review_import.py --answers <file>`; it fills `edge_cases.csv` and prints the agreement.
+   - **Done 2026-11-24.** Both reviewers' answers imported (all 51 cases; raw files in `reports/edge_cases/reviewer_answers/`). Agreement 39 / 45 items. The 6 disagreements:
+     3 legend occlusions and 1 unreadable flat line (oracle right about the data, but not readable), 2 reviewer misses
+     of "total" measure swaps. Report: "Human review of the oracle's edge cases". Open: whether to fix legend
+     placement in the renderer.
 3. ~~**Failure gallery.**~~ Done (sg016): `scripts/failure_gallery.py` → `reports/figures/gallery/01…09.png`
    (top-2 same-measure and twin errors, learned success, LLM same-measure, bridge success and twin error, retrieval
    miss, join OCR-role omission, join unit-in-title). A reader-misread panel is still missing.
