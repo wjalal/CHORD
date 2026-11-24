@@ -23,7 +23,8 @@ The spec is `PROMPT.md`, with `main.tex` and `CHORD_implementation_plan.md` as c
 - **Check the allocation first.** Run `squeue -j $SLURM_JOB_ID -o %L` and don't start a job that can't finish.
   The tmux session dies with the allocation.
 - **Leave `load.py` and `load2.py` alone.** They are the user's GPU-memory scripts.
-- **Git.** Commit only when asked.
+- **Git.** Commit only when asked. The user's `postprocess.sh` commits with `git add .`: keep stray or private files
+  out of the repo root.
 
 ## Environment
 
@@ -53,3 +54,6 @@ The spec is `PROMPT.md`, with `main.tex` and `CHORD_implementation_plan.md` as c
   NEXT_NODE_PLAN status table together.
 - **Report faithfully.** Give means over seeds 42/43/44, with the oracle and top-2 alongside, and include negative
   results.
+- **Fix comparisons before results.** Write the bar or the prediction into the queue script header before a run,
+  and judge by it. Once a bar is decided on a test split, don't keep trying variants on that split. Label anything
+  chosen after seeing results as post hoc.

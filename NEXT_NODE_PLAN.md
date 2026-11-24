@@ -1,4 +1,4 @@
-# Plan for the next node (updated 2026-11-14 on sg002, job 1364365, account mdalwai; previously sg035 / sachinde)
+# Plan for the next node (updated 2026-11-24 by sislam76 on a login node, no GPU; last GPU node sg002 / mdalwai)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
 to "Round 8". This file covers only what to do next, in order. The status of every item is in the tables below.
@@ -94,6 +94,23 @@ main.tex. What main.tex proposes, what exists, and what the evidence says to bui
 | Scale (100k–500k charts), Plotly / Vega-Lite renderers | ~1k charts per dataset; our renderer, OWID's, and a second house renderer (sg236) | Renderer conventions (index axes) drive the extraction failures |
 | Real-harvested track (1–2k human questions) | T4a (automatic GT) only; T4b unstarted | The decisive test of the claim |
 
+**Start here (2026-11-24, for the next autonomous session).** The course deliverable is due at the end of November.
+- **Done since sg002 (CPU only):** the edge-case human review (§1.2; report "Human review of the oracle's edge cases").
+- **Waiting on the team. Don't decide these alone; ask, or work around them:**
+  - the gap-question tolerance (`chord/evaluation/reader.py:54`, 2% strict);
+  - whether to build and pre-register the series-count router for targeted reading (sg002, below);
+  - the Composable Recall@k / Alignment-F1 definitions (sg035, below);
+  - whether to fix legend placement in the renderer (edge-case review: the legend can cover needed points). Changing
+    the renderer changes every dataset built from it, so it needs new runs, not edits to old ones;
+  - slides content (§1.6), GPU-hour accounting (each member's `sacct`; no ledger), T4b (human questions).
+- **Safe to do without asking (CPU):** §1.1 answer-level and depth tables in `scripts/report_tables.py`; §1.3 the
+  missing reader-misread panel in the failure gallery; sg035's `SelectionRecord.predicted_alignment` at selection
+  time; drafting slide material for the dense track (sg025 / sg040 / sg002) and the edge-case review in a new file
+  for the team to merge (`reports/slides/chord_overview.tex` is a teammate's).
+- **GPU.** No GPU experiment is pending. Don't run more dense-reader variants on the current dense test split: the
+  bar is already decided there (sg040 / sg002). A new GPU line needs its comparison written down before any result
+  (in the queue script header, as `q_TRH_targeted_house.sh` does), or the user's approval.
+
 **sg002 (read this first): question-conditioned reading fixes most dense cell reading but meets the bar on Stage B only.**
 - **Tool.** `targeted-read` (`chord/evaluation/targeted_read.py`) asks the VLM for only the cells a question needs on one selected chart:
   the chart's own series labels that the question mentions (from its full-table transcript and OCR) × the years of the LLM answer parse.
@@ -113,8 +130,7 @@ main.tex. What main.tex proposes, what exists, and what the evidence says to bui
   - sg035's two small items still stand (`SelectionRecord.predicted_alignment`; metric definitions).
 - **GPU left idle from 07:00 (about 2 h) on purpose.** Every planned question was answered; more dense-reader variants on the same test
   split would be tuning against the bar.
-- **Handoff.** Nothing committed on sg002; the working tree is copied to `/scratch/wjalal/chord/handoff_sg002` (patch on `5e8a5a9`,
-  untracked tarball, README).
+- **Handoff.** The sg002 work was committed as `40a81ad` ("MDalwai; cycle 4"); `/scratch/wjalal/chord/handoff_sg002` is obsolete.
 
 **sg035 (read this first): main.tex's structural measures exist.**
 - **Tool.** `composable-metrics --eval-dir runs/<eval run>` computes Composable Recall@k and Alignment-F1 post hoc for every method of an
@@ -502,6 +518,14 @@ Next, in order:
    from templates and the rule parser reads them.
 
 ## Gotchas found so far
+
+- **Login node.** If `$SLURM_JOB_ID` is empty (e.g. `sol-login01`), there is no GPU and no allocation: CPU edits and
+  analysis only, and no tmux queues that need a node.
+- **System `python3` is 3.6.** Queue scripts use it only for tiny `json` one-liners. Anything else (e.g.
+  `datetime.fromisoformat`) needs the account's env Python.
+- **`postprocess.sh` / `preprocess.sh`** (team scripts in the repo root) are the user's end- and start-of-cycle
+  steps. `postprocess.sh` runs `git add .`, commits and pushes, so keep stray files out of the repo root. Don't run
+  either yourself.
 
 - **End guards must test `report.json` as well as `report.md`.** `table-qa` and `reader-qa` write only `report.json`, so
   sg040's guard (`q_ENDG_guard.sh`) renamed 32 *finished* answer runs to `*_INVALID_cutoff`, including the dense
