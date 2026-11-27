@@ -6,6 +6,11 @@ Each case shows one question and the charts a method selected, with the oracle's
 Charts are labelled with their (private) mutation so a reader can see *why* a set fails; nothing here is a model
 input. Cases are picked deterministically: the first test question (by id) whose row matches the requested
 method, failure category and gold size. Writes ``reports/figures/gallery/<case>.png`` and ``gallery.json``.
+
+Case 10 is a reader misread: the reference (gold) charts of a dense-track question, read by the frozen 15-value
+LoRA table reader, with each cell the reference program needs shown as true vs read value. It is picked as the
+first test question (by id) with a numeric answer graded wrong whose needed cells were all transcribed and at least
+one is off by more than 5%: selection is right, the answer is lost to value reading.
 """
 
 from __future__ import annotations
@@ -104,6 +109,73 @@ def render(case: str, dr: DataRoot, ds, row: dict, sel: list[str], caption: str,
             "selected": info, "gold": sorted(gold)}
 
 
+READER_CASE = ("10_reader_misread", "chartlake_lite_dense", "tableqaap_eval_dense_rrf_k20", "loratable7b_r42_dense",
+               "Reader misread: the right charts, but the table reader misreads a value on a dense chart (8 countries x 10 years)")
+
+
+def reader_case(dr: DataRoot, out: Path) -> dict | None:
+    from chord.retrieval.derender import match_series, parse_deplot
+    from chord.retrieval.ocr_optional import load_ocr
+
+    case, dsn, run, tables, caption = READER_CASE
+    rows_p = dr.path(f"runs/{run}/gold_evidence_rows.jsonl")
+    if not rows_p.exists() or not dr.path(f"runs/{tables}").exists():
+        print(f"skip {case}: {run} or {tables} missing")
+        return None
+    ds = load_dataset(dr, f"data/datasets/{dsn}")
+    full = load_ocr(dr, f"runs/{tables}", ds.store.public_corpus())
+    qs = ds.questions_by_id()
+    for r in sorted(map(json.loads, rows_p.read_text().splitlines()), key=lambda r: r["question_id"]):
+        if r["answer_type"] != "number" or r["correct"]:
+            continue
+        q = qs[r["question_id"]]
+        p = q.program
+        ents = set(p.get("entities") or ([p["entity"]] if p.get("entity") else []))
+        years = ({int(p["start"]), int(p["end"])} if p.get("op") == "relative_change_compare"
+                 else ({int(p["year"])} if p.get("year") is not None else set()))
+        cells = []
+        for c in q.gold_chart_ids:
+            series = parse_deplot(full[c])["series"]
+            t = ds.store.table(c)
+            sub = t[t["entity_id"].isin(ents) & t["year"].astype(int).isin(years)]
+            for lab, y, v in zip(sub["entity_label"], sub["year"].astype(int), sub["value"]):
+                k = match_series(lab, series)
+                got = series.get(k, {}).get(y) if k is not None else None
+                cells.append({"chart_id": c, "entity": lab, "year": int(y), "true": float(v),
+                              "read": None if got is None else float(got)})
+        if not cells or any(x["read"] is None for x in cells):
+            continue
+        if not any(abs(x["read"] - x["true"]) > 0.05 * max(abs(x["true"]), 1e-9) for x in cells):
+            continue
+        sel = list(q.gold_chart_ids)
+        n = len(sel)
+        fig, axes = plt.subplots(1, n, figsize=(4.6 * n, 4.6), dpi=130, facecolor=SURFACE)
+        axes = [axes] if n == 1 else list(axes)
+        for ax, cid in zip(axes, sel):
+            ch = ds.store.chart(cid)
+            ax.imshow(mpimg.imread(str(dr.path(ch.image_path))))
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.set_title(f"{cid[-8:]} · {ch.measure_id} · gold", fontsize=7.5, color=GOOD, loc="left")
+            lines = []
+            for x in (x for x in cells if x["chart_id"] == cid):
+                off = abs(x["read"] - x["true"]) > 0.05 * max(abs(x["true"]), 1e-9)
+                lines.append(f"{x['entity']} {x['year']}: true {x['true']:.2f}, read {x['read']:.2f}"
+                             + ("  ✗" if off else "  ✓"))
+            ax.set_xlabel("\n".join(lines), fontsize=7.5, color=INK, loc="left")
+        question = textwrap.fill(f"Q: {q.question}", width=64 * n)
+        fig.suptitle(f"{caption}\n{question}\nreader answer {r['parsed']} vs gold {r['gold']} → WRONG (selection is "
+                     "the gold set)", fontsize=8.5, color=BAD, x=0.01, ha="left")
+        fig.tight_layout(rect=(0, 0, 1, 0.84))
+        fig.savefig(out / f"{case}.png", facecolor=SURFACE)
+        plt.close(fig)
+        print(f"wrote {case}.png ({q.question_id})")
+        return {"case": case, "question_id": q.question_id, "question": q.question, "method": "gold_evidence",
+                "reader": tables, "answer": r["parsed"], "gold_answer": r["gold"], "cells": cells, "gold": sel}
+    print(f"skip {case}: no matching question")
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-root", required=True)
@@ -128,6 +200,9 @@ def main() -> int:
             datasets[dsn] = load_dataset(dr, f"data/datasets/{dsn}")
         made.append(render(case, dr, datasets[dsn], row, sel, caption, method, out))
         print(f"wrote {case}.png ({row['question_id']})")
+    rc = reader_case(dr, out)
+    if rc is not None:
+        made.append(rc)
     (out / "gallery.json").write_text(json.dumps(made, indent=2))
     return 0
 

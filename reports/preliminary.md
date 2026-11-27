@@ -129,6 +129,27 @@ The best learned set model is the pool-negative family: top-40 pools on v1 and O
     fell back, because 40-candidate lists exhaust the budget. The v2 bridge at k = 80 (sg033) is worse still on
     3-chart questions: 0.680 / 0.876 / 0.106 (43 of 334 replies fell back), against learned 0.835 / 0.722. Assembling a complementary union is where learned
     set scoring still clearly beats a strong zero-shot reranker.
+  - **Why the 32B reranker fails on 3-chart questions (sg035, analysis of the v2 replies, then a dev-gated prompt change).** On
+    3-chart questions it names only 2 charts on 41 / 53 (v1), 76 / 85 (v2) and 156 / 194 (OWID). When it does name 3 it is
+    right on 11 / 12, 9 / 9 and 31 / 38. A size-neutral rule (`--prompt-version v3`: "some questions need three charts … name
+    every chart the answer needs and no chart it does not", post hoc) did not change this on the v1 bridge dev split: 3 charts
+    named on 8 / 53, 3-chart 0.151, 2-chart 0.829, 0.654 overall (`llm32b_v3_bridge_dev_k50`). It failed the gate fixed before
+    any reply in `q_LV3_llm32b_sizeneutral.sh` (3-chart > 0.25), so no test run was made (negative result). The replies show
+    the cause. The model assumes one chart per measure covers every requested country ("Chart 2 for male life expectancy …
+    for the required countries") when that measure's countries are split across two charts. The template's "smallest set"
+    wording also stayed in v3. So the reranker's 3-chart gap is about entity coverage, which the learned set model's
+    coverage features encode, not just about the size instruction.
+    A second post-hoc prompt (`--prompt-version v4`) drops "smallest set" and states entity coverage: a chart covers only the
+    countries it names, and when one measure's countries are split across charts, each is needed. It describes the bridge
+    construction outright. Dev, gate fixed before any v4 reply in `q_LV4_llm32b_coverage.sh`: 3 charts named on 17 / 53 (14
+    right), 3-chart 0.264, but 2-chart falls to 0.796 (twin errors 9 → 16), 0.659 overall (`llm32b_v4_bridge_dev_k50`). It missed
+    the gate's 2-chart floor (0.80), so again no test run. Even when told how the bridges are built, the zero-shot 32B reranker
+    assembles 3-chart sets far less often than the learned set models (0.71 on test). Both prompts were run on dev only.
+    **Caveat: the gates' 2-chart floor was miscalibrated.** It was set from the v2 *test* numbers (2-chart 0.882), but the dev
+    split is harder. v2 itself on dev (`llm32b_v2_bridge_dev_k50`, lane BK, run after both gates) scores 0.624 overall, 2-chart
+    0.770, 3-chart 0.208, so v2 would also miss the 0.80 floor. Against v2 on the same split: v3 +0.030 overall (2-chart
+    +0.059, 3-chart −0.057); v4 +0.035 (2-chart +0.026, 3-chart +0.057). v4 is a modest improvement that was not taken to test,
+    by the rule as written. Neither changes the conclusion: 3-chart success of 0.15–0.26 is far below the learned set models'.
 - **Zero-shot listwise reranking over OCR text is weak without reasoning.**
   - 7B v1 picks two charts of the same measure on half of WDI v1 (99 / 206 `redundant_same_measure`) and never
     assembles a 3-chart set.
@@ -1014,6 +1035,60 @@ rows).**
       reference charts have 1–3 transcribed series, so the prediction was no gain: paired difference ≤ 0 or a CI including 0 on both stages.
       Base 7B, reference charts: A 0.858 → 0.836 (−0.022 [−0.058, 0.014]), B 0.844 → 0.841 (−0.003 [−0.038, 0.035]); cascade 0.773 → 0.767
       / 0.778 → 0.775. The prediction holds.
+  - **Matched-concept density sweep: the dense-track drop is density** (sg035 / sislam76, 2026-11-24; lanes DS0, DS, DSE, DSC; datasets
+    `chartlake_lite_dense_n{2,4}`, configs `configs/data/chartlake_lite_dense_n{2,4}.yaml`; runs `*_dense_n{2,4}*`; analysis
+    `scripts/density_sweep.py` → `reports/density_sweep.json`). The dense track and T4a differ in concepts as well as density, so the
+    0.557 vs 0.686 gap was not attributable (sg025). The two new tracks are the dense track with 2 or 4 countries per chart instead of 8:
+    same concepts (labour force, survival to 65), years 2011–2020, snapshots and hashed country order. Readers are frozen (LoRA table
+    readers r42–r44, unadapted 7B, base-7B targeted), with the same settings as the n = 8 bar. Predictions P1–P3 were written in
+    `q_DS_density_gpu.sh` before rendering. An addendum written after rendering but before any read made the n = 8 operation mix the
+    primary standardization, because the test mix shifts toward entity questions at small n (n2: 78 / 229 argmax / argmin; n8: 75 / 679).
+    Reference-chart (gold-evidence) answers on test, 95% lineage-bootstrap CIs:
+
+    | Countries per chart (test n) | LoRA r42 / r43 / r44, standardized | mean | raw mean | unadapted 7B | targeted 7B | cells within 5% (LoRA, multi-series grapher charts) |
+    |---|---|---:|---:|---:|---:|---|
+    | 2 (229) | 0.670 / 0.680 / 0.702 | **0.684** | 0.723 | 0.589 | 0.673 | 0.72 / 0.74 / 0.75 |
+    | 4 (382) | 0.620 / 0.614 / 0.611 | **0.615** | 0.618 | 0.539 | 0.643 | 0.66 / 0.70 / 0.71 |
+    | 8 (679, the dense track) | 0.551 / 0.560 / 0.561 | **0.557** | 0.557 | 0.485 | 0.571 | 0.54 / 0.57 / 0.57 |
+
+    - **P1 holds.** Accuracy falls with series count for every reader, n2 > n4 > n8. n2 − n8 (r42, standardized) is +0.119 [+0.070,
+      +0.165], and +0.12 to +0.14 for the other seeds, every CI excluding 0. n4 − n8 is +0.05 to +0.07, with CIs at or just above 0. By
+      the rule fixed beforehand, n2's 0.684 is within 0.05 of T4a's 0.686, so the T4a-vs-dense answer gap is a density effect, not
+      concept or question mix. (T4a charts hold 3 countries × 5 years; n2 holds 2 × 10.)
+    - **Where density bites.** At matched operations it is entity and change questions: argmax 0.43–0.53 → 0.72–0.76 → 0.90–0.94 (n8 → n4 →
+      n2, LoRA), relative change 0.67–0.71 → 0.72–0.78 → 0.86–0.88. Compare questions are at 0.94–1.00 everywhere.
+    - **P2 holds for cells and only weakly for numeric answers.** Cells within 5% on the multi-series grapher charts fall monotonically
+      for every reader (unadapted 7B: 0.74 / 0.69 / 0.54). Charts with fewer transcribed series in the same tracks score 0.98–1.00 (1
+      series), 0.91–0.93 (3) and 0.68–0.71 (7). Numeric (gap) answers stay at 0.03–0.14 at every density (seed means 0.107 / 0.078 /
+      0.046).
+    - **Gap questions are capped by the grade, not by reading (relevant to the team's tolerance decision).** With 2 countries and
+      targeted reads, 98.7% of the needed cells are read within 5% (full table 89.5%), yet only 0.100 of gap questions are graded
+      correct. Within-5% cells cannot meet a 2% tolerance on a difference of two read values. Lenient grading is not used for any number
+      here.
+    - **P3 holds as worded but does not support a series-count router.** Targeted minus full table (r42, paired): n2 +0.026 [−0.022,
+      +0.078], n4 +0.026 [−0.011, +0.070], n8 +0.021 [−0.013, +0.058]. The prediction (n2 ≤ 0 or CI including 0; n4 positive) holds, but
+      the gain on 2-series OWID charts equals the gain on 8-series ones. Needed cells within 5%: n2 0.895 → 0.987, n4 0.795 → 0.915. So
+      targeting's loss on the clean, publisher-holdout and house tracks (sg002) is not explained by their 1–3 series. The post-hoc
+      "≥ 4 series" router threshold is not supported; the difference between those tracks and OWID's renderer is the better candidate.
+    - **12 countries per chart: budget-bound at 768 tokens; a 1,536-token re-read continues the curve** (lane BK, `*_dense_n12*`; prediction "below n8" written before
+      rendering). Full-table answers collapse to 0.147–0.152 (LoRA) and 0.239 (unadapted), and targeted reads give 0.501. But 648 / 952
+      LoRA reference answers are empty: the fixed 768-token table budget binds at 12 × 10 (transcripts pile up at about 1,000–1,040
+      characters, against about 730 at n8), so needed cells are cut off. The prediction holds trivially, but the point measures
+      truncation. Targeted − full is +0.354 there, because targeted reads ask for only a few cells.
+      **Re-read with a 1,536-token budget** (lane BKT, `vlmtable7b_dense_n12_t1536`, `loratable7b_r42_dense_n12_t1536`,
+      `tableqa_*_t1536_eval_dense_n12_bm25_k20`; prediction in `q_BKT_dense12_budget.sh`, written before any read: LoRA r42 below
+      n8's 0.551 and above 0.151, with under 10% empty). It holds: LoRA r42 0.481 [0.447, 0.516] standardized (raw 0.484), unadapted
+      7B 0.455, 12 / 952 empty. Cells within 5% on the 12-series charts are 0.39 / 0.42. So with 12 countries the curve continues:
+      0.684 / 0.615 / 0.557 / 0.476 for 2 / 4 / 8 / 12 (n12: LoRA r42 0.481, r43 0.470 [0.446, 0.495] from lane BKT2, 6 empty; r44 not run). Targeted − full (r42, 1,536 tokens, paired) is +0.017
+      [−0.007, +0.041], the same small gain as at 2–8 series. Beyond 8 series, targeting helps only when the full transcript is
+      truncated.
+    - **Stage B replication holds** (lane DSB, `chartlake_lite_dense_bridge_n{2,4}`, `tableqa_*_evalsets_denseb_n{2,4}_bm25_k40`;
+      `density_sweep.py --stage b`). Its prediction was written after the Stage A result, so it is a replication, not an
+      independent test. Standardized reference-chart answers, LoRA r42 / r43 / r44: n2 0.710 / 0.671 / 0.687 (mean 0.689), n4 0.631 /
+      0.669 / 0.655 (0.652), n8 0.568 / 0.566 / 0.585 (0.573). n2 − n8 (r42) is +0.142 [+0.081, +0.204]. Unadapted 7B: 0.656 / 0.587 /
+      0.508. Gap questions stay at 0.05–0.20.
+
+    ![Density sweep](figures/dense_series_count_test.png)
   - **Stage B training and Stage C** (sachinde sg045 trained; evaluated sg236, lane SBE, `evalsets_sbc_*`). Strict success, 3 seeds:
 
     | Set model | Clean v1 bridge | Clean OWID bridge | T4a B zero-shot | T4a B, N = 2 |
@@ -1818,6 +1893,7 @@ from the current repo copy.
 | 7 | sachinde | sg015, 66828835 | 50 | 12.6 h§ | 13.3 h§ |
 | — | sachinde | sg035, 1199373 | 35 | 9.2 h¶ | 6.5 h¶ |
 | — | mdalwai | sg002, 1364365 | 64 | 6.7 h‖ | 7.5 h‖ |
+| — | sislam76 | sg035, 2351484 | 50 | 6.3 h\*\* | 11.4 h\*\* |
 
 \* Counted at 00:00 MST on 2026-10-26, with `llm32b_v2_pubbridge_k40` still running (it finished at 01:35 MST) and the job due to end at
 about 02:10. The count includes the two `_INVALID` reranker runs.
@@ -1843,6 +1919,11 @@ numbered. The window ran the 32B reranker on the dense bridge (6.5 h, the GPU's 
 ‖ Counted at 07:05 MST on 2026-11-14, about 2.2 h before the job ended, with all runs finished. The window ran question-conditioned
 reading (`targeted-read`, 7B / 32B / LoRA, about 5.5 h of GPU) and its CPU `table-qa --targeted` answers. The 32 answer runs that were restored
 from `_INVALID_cutoff` keep their original jobs and are not counted here. No GPU job was queued after 07:00, by choice (see NEXT_NODE_PLAN "sg002").
+
+\*\* Counted at 02:25 MST on 2026-11-25, about 2 h before the job ended, with `vlmtable7b_dense_n12_t1536` (lane BKT) still running.
+The LoRA table reads (`scripts/table_lora.py apply`, about 6 h of GPU across the density sweep) write no `run.json`, so they are not in
+the run hours. The GPU ran from 14:52 (18 min after the session started) to the end of the window: the density sweep (DS, DSB, BK), the
+32B reranker dev gates (LV3, LV4) and the v2 dev baseline.
 
 - Window 1 alone: the first preliminary pipeline (4 encodes, OCR of 360 charts, 30 pair trainings, 9 evaluations)
   took about 0.41 h of job wall time, inside an interactive allocation held for about 3.2 h.

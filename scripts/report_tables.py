@@ -4,7 +4,9 @@
 
 Each cell is the test-split mean over the methods matching a key prefix (one per seed), shown as
 mean ± std when there are several seeds. Missing runs print as "—", so the script also works on a
-partial data root. Stage B cells give all / 2-chart / 3-chart strict composable success.
+partial data root. Stage B cells give all / 2-chart / 3-chart strict composable success. The pool-depth table
+gives Stage B strict success (all / 3-chart) per candidate depth k; the answer-level table gives table-qa answer
+accuracy (`metrics.json`, test) of each selection with each reader.
 """
 
 from __future__ import annotations
@@ -124,6 +126,71 @@ def stage_b_table(runs: Path) -> str:
     return "\n".join(lines)
 
 
+# Pool depth (Stage B): k -> {dataset: run}; top-40-trained / top-50-trained pool-negative set models and the oracle.
+DEPTH_RUNS = {
+    40: {"bridge": "evalsets_covpool_bridge_k40", "bridge2": "evalsets_covpool_bridge2_k40"},
+    50: {"bridge": "evalsets_covpool4050_bridge_k50", "bridge2": "evalsets_covpool4050_bridge2_k50"},
+    60: {"bridge": "evalsets_covpool4050_bridge_k60", "bridge2": "evalsets_covpool4050_bridge2_k60"},
+    80: {"bridge": "evalsets_covpool4050_bridge_k80", "bridge2": "evalsets_covpool4050_bridge2_k80"},
+    100: {"bridge": ("evalsets_covpool_bridge_k100", "evalsets_covpool50_bridge_k100"),
+          "bridge2": ("evalsets_covpool_bridge2_k100", "evalsets_covpool50_bridge2_k100")},
+}
+
+
+def depth_table(runs: Path) -> str:
+    cols = [("bridge", "v1 bridge (n=206)"), ("bridge2", "v2 bridge (n=334)")]
+    head = []
+    for _, name in cols:
+        head += [f"{name}: top-40-trained", f"{name}: top-50-trained", f"{name}: oracle set"]
+    lines = ["| k | " + " | ".join(head) + " |", "|---:|" + "---:|" * len(head)]
+    for k, spec in DEPTH_RUNS.items():
+        cells = []
+        for tag, _ in cols:
+            r40, r50 = spec[tag] if isinstance(spec[tag], tuple) else (spec[tag], spec[tag])
+            for run, prefix in ((r40, f"learned_setcovpool_so400m_ocr_{tag}_s"),
+                                (r50, f"learned_setcovpool50_so400m_ocr_{tag}_s"),
+                                (r40 if (runs / r40 / "report.json").exists() else r50, "oracle_set_UPPER_BOUND")):
+                ss = _methods(runs, run, prefix)
+                three = [x for x in (_strict(s, "3") for s in ss) if x is not None]
+                cells.append(f"{_fmt([_strict(s) for s in ss])} / {st.mean(three):.3f}" if ss and three else "—")
+        lines.append(f"| {k} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+# Answer level: (dataset label, reader label, table-qa run, learned prefixes {column: prefix}).
+ANSWER_RUNS = [
+    ("v1 bridge, k = 50", "Qwen2.5-VL-7B tables", "tableqa_vlm_covpool4050_bridge_k50", "bridge"),
+    ("v1 bridge, k = 80", "Qwen2.5-VL-7B tables", "tableqa_vlm_covpool4050_bridge_k80", "bridge"),
+    ("v1 bridge, k = 80", "DePlot", "tableqa_fix_covpool4050_bridge_k80", "bridge"),
+    ("v1 bridge, k = 80", "Qwen2.5-VL-32B tables", "tableqa_vlm32b_covpool4050_bridge_k80", "bridge"),
+    ("v2 bridge, k = 80", "Qwen2.5-VL-7B tables", "tableqa_vlm_covpool4050_bridge2_k80", "bridge2"),
+    ("v2 bridge, k = 80", "DePlot", "tableqa_fix_covpool4050_bridge2_k80", "bridge2"),
+    ("v2 bridge, k = 80", "Qwen2.5-VL-32B tables", "tableqa_vlm32b_covpool4050_bridge2_k80", "bridge2"),
+    ("OWID bridge, k = 40", "Qwen2.5-VL-7B tables", "tableqa_vlmtable7b_covpool_pubbridge_k40", "pubbridge"),
+    ("OWID bridge, k = 40", "DePlot", "tableqa_deplot_covpool_pubbridge_k40", "pubbridge"),
+]
+
+
+def _answers(runs: Path, run: str, prefix: str) -> list[float]:
+    f = runs / run / "metrics.json"
+    if not f.exists():
+        return []
+    ms = json.loads(f.read_text())["methods"]
+    exact = [m for m in ms if m == prefix]
+    return [ms[m]["correct"]["mean"] for m in (exact or [m for m in ms if m.startswith(prefix)])]
+
+
+def answer_table(runs: Path) -> str:
+    cols = ["Top-2", "Learned set, top-40-trained", "Learned set, top-50-trained", "Oracle set", "Gold evidence"]
+    lines = ["| Dataset | Reader | " + " | ".join(cols) + " |", "|---|---|" + "---:|" * len(cols)]
+    for ds, reader, run, tag in ANSWER_RUNS:
+        prefixes = ["top2", f"learned_setcovpool_so400m_ocr_{tag}_s", f"learned_setcovpool50_so400m_ocr_{tag}_s",
+                    "oracle_set_UPPER_BOUND", "gold_evidence"]
+        cells = [_fmt(_answers(runs, run, p)) for p in prefixes]
+        lines.append(f"| {ds} | {reader} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-root", required=True)
@@ -135,6 +202,10 @@ def main() -> int:
     print(stage_a_table(runs))
     print("\n## Stage B: adaptive 2-3 chart bridge sets\n")
     print(stage_b_table(runs))
+    print("\n## Stage B pool depth: strict success all / 3-chart (seed mean ± std / 3-chart mean)\n")
+    print(depth_table(runs))
+    print("\n## Answer accuracy (table-qa, test): selection × reader\n")
+    print(answer_table(runs))
     return 0
 
 

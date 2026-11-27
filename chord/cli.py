@@ -869,8 +869,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--splits", nargs="+", default=["test"])
     s.add_argument("--seed", type=int, default=42)
     s.add_argument("--batch-tokens", type=int, default=32768)
-    s.add_argument("--prompt-version", choices=["v1", "v2"], default="v2",
-                   help="v1: numbers only (24 tokens); v2: brief reasoning, then an Answer: line (1024 tokens)")
+    s.add_argument("--prompt-version", choices=["v1", "v2", "v3", "v4"], default="v2",
+                   help="v1: numbers only (24 tokens); v2: brief reasoning, then an Answer: line (1024 tokens); "
+                   "v3: v2 with a size-neutral 2-or-3 rule; v4: v3 plus an entity-coverage rule, no 'smallest set' (post hoc, sg035)")
     s.add_argument("--pool-dataset", default=None,
                    help="diagnostic: build candidate pools from this dataset's text for the same question ids "
                    "(e.g. the clean source of a paraphrased track); selectors still read --dataset's text")

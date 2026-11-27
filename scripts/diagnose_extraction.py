@@ -9,8 +9,8 @@ readability predictor on public inputs); they are never model inputs. Values are
 the table reader uses them: extracted value x unit factor from the chart's OCR text.
 
 Per chart: label recall (true series found by name), cell coverage (true cells with an extracted
-value), median and max relative error over covered cells, and ``readable`` (every true cell
-extracted within 5%). Writes ``<out>/<derender name>.jsonl`` plus ``summary.json``.
+value), median and max relative error over covered cells, ``readable`` (every true cell
+extracted within 5%), and the share of all true cells extracted within 5%. Writes ``<out>/<derender name>.jsonl`` plus ``summary.json``.
 """
 
 from __future__ import annotations
@@ -59,7 +59,8 @@ def chart_quality(true: dict, text: str, ocr: str) -> dict:
                 errs.append(abs(x * f - v) / max(abs(v), 1e-9))
     return {"label_recall": found / max(1, len(true)), "cell_coverage": covered / max(1, cells),
             "median_rel_err": st.median(errs) if errs else None, "max_rel_err": max(errs) if errs else None,
-            "readable": covered == cells and bool(errs) and max(errs) <= TOL}
+            "readable": covered == cells and bool(errs) and max(errs) <= TOL,
+            "n_cells": cells, "n_within_tol": sum(e <= TOL for e in errs)}
 
 
 def main() -> int:
@@ -81,7 +82,7 @@ def main() -> int:
         true[cid] = {lab: dict(zip(g["year"].astype(int), g["value"].astype(float)))
                      for lab, g in t.groupby("entity_label")}
         s = read_json(spec_dir / f"{cid}.json")
-        group[cid] = f"{s['chart_type']}/{s['y_scale']}/{len(true[cid])}series"
+        group[cid] = f"{s.get('chart_type', s.get('renderer', '?'))}/{s.get('y_scale', '?')}/{len(true[cid])}series"
     out = dr.path(a.out)
     summary = {}
     for rel in a.derender:
@@ -98,7 +99,8 @@ def main() -> int:
             return {"n": len(rs), "readable": round(sum(r["readable"] for r in rs) / len(rs), 3),
                     "label_recall": round(st.mean(r["label_recall"] for r in rs), 3),
                     "cell_coverage": round(st.mean(r["cell_coverage"] for r in rs), 3),
-                    "median_rel_err": round(st.median(med), 4) if med else None}
+                    "median_rel_err": round(st.median(med), 4) if med else None,
+                    "cells_within_tol": round(sum(r["n_within_tol"] for r in rs) / max(1, sum(r["n_cells"] for r in rs)), 3)}
         summary[Path(rel).name] = {g: agg(rs) for g, rs in sorted(by.items())}
     write_json(out / "summary.json", summary)
     names = list(summary)
@@ -108,7 +110,7 @@ def main() -> int:
         for n in names:
             v = summary[n].get(g)
             cells.append(f"n={v['n']:4d} read {v['readable']:.2f} lab {v['label_recall']:.2f} "
-                         f"cov {v['cell_coverage']:.2f} err {v['median_rel_err']}" if v else "")
+                         f"cov {v['cell_coverage']:.2f} in5% {v['cells_within_tol']:.2f}" if v else "")
         print(f"{g:28s} " + " ".join(f"{c:>40s}" for c in cells))
     return 0
 

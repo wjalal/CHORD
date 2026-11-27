@@ -262,5 +262,34 @@
       "c_58b7cf4a0007f669",
       "c_b8fb2ba90b7c5fb6"
     ]
+  },
+  {
+    "case": "10_reader_misread",
+    "question_id": "q_01bb3e0c6bd35c83",
+    "question": "In 2020, how large was the female-minus-male gap in share of a cohort surviving to age 65 for Estonia, in percentage points?",
+    "method": "gold_evidence",
+    "reader": "loratable7b_r42_dense",
+    "answer": 21.6,
+    "gold_answer": 14.12,
+    "cells": [
+      {
+        "chart_id": "c_e5907780025315d3",
+        "entity": "Estonia",
+        "year": 2020,
+        "true": 90.75156,
+        "read": 97.1
+      },
+      {
+        "chart_id": "c_f8d0ca5bbcb3368a",
+        "entity": "Estonia",
+        "year": 2020,
+        "true": 76.62983,
+        "read": 75.5
+      }
+    ],
+    "gold": [
+      "c_e5907780025315d3",
+      "c_f8d0ca5bbcb3368a"
+    ]
   }
 ]

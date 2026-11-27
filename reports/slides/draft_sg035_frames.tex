@@ -1,0 +1,90 @@
+% Draft frames for the team to merge into chord_overview.tex (sg035, 2026-11-24, sislam76's session).
+% Uses chord_overview.tex's preamble macros (\takeaway, cardbox, \Evid, \Src, colours). Paste the frames you want
+% after the matching section; nothing here edits the teammate's deck. Numbers: reports/preliminary.md ("Dense charts",
+% "Dense value reading", "Question-conditioned reading", "Human review of the oracle's edge cases", and the sg035
+% density sweep / size-neutral reranker sections). Rates are written as percentages, like the deck.
+
+% ------------------------------------------------------------------------------------------------------------
+\begin{frame}{Do humans agree with the oracle? A blind review of 45 edge cases}
+\begin{columns}[T,onlytextwidth]
+\column{.52\textwidth}
+\Evid{Setup}
+\begin{itemize}\small
+  \item 51 stratified edge cases (twin type $\times$ oracle verdict, plus bridge unions) = 45 unique items.
+  \item Two reviewers outside the project; question + images only, shuffled, no verdict or twin type.
+  \item ``Could these charts, together, answer the question?''
+\end{itemize}
+\vspace{1mm}
+\Evid{Result: 39 / 45 agree (87\%)}
+\begin{itemize}\small
+  \item Full agreement on chart-type variants, log axes, bridge unions, entity splits, time slices, invalid index charts.
+  \item Measure swaps (``\dots total'') are the twin humans miss most: 3 / 5 agree.
+\end{itemize}
+\column{.44\textwidth}
+\begin{cardbox}[amber]{The 6 disagreements}
+\begin{tabular}{@{}p{.70\linewidth}r@{}}
+Legend covers a needed point & 3\\
+Flat line, unreadable at axis scale & 1\\
+Reviewer missed a ``total'' swap & 2\\
+\end{tabular}
+\par\vspace{1mm}
+In all 6 the oracle is right about the \emph{data}; in 4 the pixels do not show it.
+\end{cardbox}
+\end{columns}
+\takeaway{The oracle's verdicts hold as statements about data availability. ``Valid'' does not guarantee readable:
+occlusion and scale make 4 / 45 items (9\%) unanswerable from the pixels, the same gap the reader experiments measure.}
+\Src{reports/edge\_cases/edge\_cases.csv; scripts/edge\_case\_review\_\{pack,import\}.py. One reviewer per item, so no inter-reviewer agreement.}
+\end{frame}
+
+% ------------------------------------------------------------------------------------------------------------
+\begin{frame}{Dense real charts: selection holds, reading does not}
+\begin{columns}[T,onlytextwidth]
+\column{.50\textwidth}
+\Evid{OWID exports, 8 countries $\times$ 10 years (80 values per chart)}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+ & Pairs (A) & Sets (B)\\
+\midrule
+Cascade, fused pools & 99.7\% & 96.8\%\\
+Pool ceiling & 99.9\% & 100\%\\
+32B LLM reranker & 73.6\% & 58.2\%\\
+\midrule
+Answers, reference charts & 55.7\% & 57.3\%\\
+\quad T4a (15 values) & 68.6\% & 69.1\%\\
+\bottomrule
+\end{tabular}
+\column{.46\textwidth}
+\Evid{Nothing tested fixes the reading}
+\begin{itemize}\small
+  \item About 60\% of cells within 5\%, for every reader.
+  \item LoRA on dense charts, 32B tables, 1.5$\times$ resolution, ``precise'' prompt, direct VLM answers: none beats the 15-value reader (pre-registered bar).
+  \item Question-conditioned reading (read only the needed cells): cells 64--68\% $\to$ 80--85\% within 5\%; answers $+$0.02 / $+$0.04, bar met on B only.
+\end{itemize}
+\end{columns}
+\takeaway{On dense charts, choosing the evidence is solved; reading values off it is the bottleneck.}
+\Src{Reader seeds r42--r44. Tracks differ in concepts, so the T4a comparison alone is not a density effect (see the density sweep).}
+\end{frame}
+
+% ------------------------------------------------------------------------------------------------------------
+\begin{frame}{Is it density? A matched-concept sweep (pre-registered)}
+\begin{columns}[T,onlytextwidth]
+\column{.56\textwidth}
+\includegraphics[width=\linewidth]{dense_series_count_test.png}
+\column{.40\textwidth}
+\Evid{Same concepts, years, countries; only countries per chart change}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Countries & 2 & 4 & 8\\
+\midrule
+Answers (LoRA, 3 seeds) & 68.4\% & 61.5\% & 55.7\%\\
+Cells within 5\% & 72--75\% & 66--71\% & 54--57\%\\
+Gap questions & 6--14\% & 6--11\% & 3--6\%\\
+\bottomrule
+\end{tabular}
+\par\vspace{1mm}
+{\small Prediction held: $n{=}2$ beats $n{=}8$ by $+$12 points (CI $+$7 to $+$17). $n{=}2$ matches T4a (68.6\%).}
+\end{columns}
+\takeaway{The dense-track drop is a density effect. Gap questions stay low even when 99\% of the needed cells are read within 5\%:
+the 2\% grade on a difference, not reading, caps them.}
+\Src{Answers standardized to the 8-country operation mix (fixed before any answer). Targeted reading gains $+$2--3 points at every density, so a series-count router is not supported.}
+\end{frame}

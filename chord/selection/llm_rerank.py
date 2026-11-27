@@ -11,6 +11,13 @@ Prompt versions: ``v1`` asks for the candidate numbers only (24 new tokens); ``v
 think briefly and reads the numbers from its last ``Answer:`` line (1024 new tokens; at 384, a quarter of 7B replies
 were cut off mid-way through the candidate list). Larger chat
 models ignore v1's "numbers only" and start reasoning, so v1 truncates them; v2 is the default.
+``v3`` (sg035, 2026-11-24) is v2 with a size-neutral set-size rule for ``max_size`` 3: v2's "use 3 only when no 2
+charts are enough" made the 32B model answer with 2 charts on 41 / 53 three-chart questions of the v1 bridge test
+(when it did name 3 it was right 11 / 12 times). v3 asks for every chart the answer needs and none it does not.
+Written after seeing those v2 test replies, so v3 results are labelled as a post-hoc prompt change.
+``v4`` (sg035, after v3 failed its dev gate) also drops "the smallest set" from the template and states entity coverage:
+a chart covers only the countries its text names, and when one measure's countries are split across charts, each is
+needed. v3's dev replies assumed one chart per measure covers every requested country. Also post hoc.
 
 The reply is parsed into candidate numbers. A reply naming fewer valid candidates than the minimum
 set size (or, for v2, with no ``Answer:`` line) is padded in rank order and flagged ``fallback``;
@@ -43,9 +50,19 @@ REPLY_RULES = {
     "v2": ("Think it through briefly, then give your final choice on the last line in the form "
            "'Answer: 3, 7' (candidate numbers only)."),
 }
-MAX_NEW_TOKENS = {"v1": 24, "v2": 1024}  # v2 replies often walk through every candidate first
+REPLY_RULES["v3"] = REPLY_RULES["v4"] = REPLY_RULES["v2"]
+TEMPLATE_V4 = TEMPLATE.replace(
+    "Choose the smallest set of {size_rule} charts whose data, taken together, are enough to answer the question. ",
+    "Choose {size_rule} charts whose data, taken together, are enough to answer the question. A chart covers only "
+    "the countries named in its text (title, legend, labels); if the countries the question asks about are split "
+    "across several charts of the same measure, each of those charts is needed. ")
+assert TEMPLATE_V4 != TEMPLATE
+MAX_NEW_TOKENS = {"v1": 24, "v2": 1024, "v3": 1024, "v4": 1024}  # v2 replies often walk through every candidate first
 _ANSWER = re.compile(r"answer\s*[:：]", re.IGNORECASE)
 SIZE_RULES = {2: "exactly 2", 3: "2 or 3 (use 3 only when no 2 charts are enough)"}
+SIZE_RULES_V3 = {2: SIZE_RULES[2],
+                 3: ("2 or 3 (some questions need three charts, for example one per group or per period; name every "
+                     "chart the answer needs and no chart it does not)")}
 _INT = re.compile(r"\d+")
 
 
@@ -59,15 +76,16 @@ def build_prompt(question: PublicQuestion, candidate_ids: list[str], ocr: dict[s
     if type(question) is not PublicQuestion:
         raise TypeError("build_prompt accepts only PublicQuestion")
     lines = [f"[{n}] {describe(ocr[c], max_chars)}" for n, c in enumerate(candidate_ids, 1)]
-    return TEMPLATE.format(question=question.question, candidates="\n".join(lines),
-                           size_rule=SIZE_RULES[max_size], reply_rule=REPLY_RULES[version])
+    return (TEMPLATE_V4 if version == "v4" else TEMPLATE).format(
+        question=question.question, candidates="\n".join(lines),
+        size_rule=(SIZE_RULES_V3 if version in ("v3", "v4") else SIZE_RULES)[max_size], reply_rule=REPLY_RULES[version])
 
 
 def parse_reply(reply: str, candidate_ids: list[str], max_size: int, min_size: int = 2,
                 version: str = "v1") -> tuple[list[str], bool]:
     """-> (selected ids in reply order, fallback flag). Numbers are 1-based candidate indices; for
     ``v2`` only the text after the last ``Answer:`` counts (none -> fallback)."""
-    if version == "v2":
+    if version in ("v2", "v3", "v4"):
         marks = list(_ANSWER.finditer(reply))
         reply = reply[marks[-1].end():] if marks else ""
     picked = []
@@ -107,7 +125,8 @@ class LLMListwiseSelector:
 
     def info(self) -> dict:
         return {"model_id": self.model_id, "revision": self.revision, "prompt_version": self.version,
-                "prompt_hash": stable_hash([TEMPLATE, REPLY_RULES[self.version]], 16),
+                "prompt_hash": stable_hash([TEMPLATE_V4 if self.version == "v4" else TEMPLATE, REPLY_RULES[self.version]]
+                                           + ([SIZE_RULES_V3[3]] if self.version in ("v3", "v4") else []), 16),
                 "max_new_tokens": self.max_new_tokens,
                 "decoding": "greedy"}
 

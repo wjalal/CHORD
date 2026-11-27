@@ -203,3 +203,15 @@ def test_alignment_plan_assigns_each_required_cell_to_the_member_that_holds_it()
     assert trend == {("female", 2016), ("female", 2020), ("male", 2016), ("male", 2018)}  # sliced: no 2020
     with pytest.raises(TypeError):
         SCORER.alignment_plan(object(), ["f", "m"])
+
+
+def test_selection_records_carry_the_join_alignment_plan_at_selection_time():
+    from chord.selection.pair_search import select_evidence
+
+    cands = [("total", 9.0), ("f", 8.0), ("m_part0", 7.0), ("m_part1", 6.0), ("f_unemp", 5.0)]
+    rec = select_set(ARGMAX, cands, SCORER, k=5)
+    assert rec.predicted_alignment == SCORER.alignment_plan(ARGMAX, rec.selected_chart_ids)
+    pair = select_evidence(GAP, [("total", 9.0), ("f", 8.0), ("m", 7.0)], SCORER, budget=2)
+    assert pair.predicted_alignment == SCORER.alignment_plan(GAP, pair.selected_chart_ids)
+    assert pair.predicted_alignment["cells"]
+    assert select_evidence(GAP, [("f", 8.0), ("m", 7.0)], None, budget=2).predicted_alignment is None

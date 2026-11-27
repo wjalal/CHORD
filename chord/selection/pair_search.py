@@ -98,5 +98,13 @@ def select_evidence(question: PublicQuestion, candidates: list[tuple[str, float]
     comps = {"alpha_relevance": weights.alpha * (rel[i] + rel[j]), "beta_compat": weights.beta * p,
              "gamma_redundancy": weights.gamma * _redundancy(i, j, corpus), "best_pair": [i, j]}
     return SelectionRecord(question.question_id, method, cand_ids, selected,
-                           {c: rel[c] for c in (i, j)}, float(p), float(s), comps, op, None,
+                           {c: rel[c] for c in (i, j)}, float(p), float(s), comps, op,
+                           predicted_alignment(pair_scorer, question, selected),
                            abstain, (time.perf_counter() - t0) * 1000)
+
+
+def predicted_alignment(scorer, question: PublicQuestion, selected: list[str]) -> dict | None:
+    """The scorer's alignment output for the chosen set, when it has one (the derender-then-join scorer's
+    ``alignment_plan``: required cells with the member chart supplying each); None for edge-only scorers."""
+    plan = getattr(scorer, "alignment_plan", None)
+    return plan(question, selected) if plan is not None and selected else None

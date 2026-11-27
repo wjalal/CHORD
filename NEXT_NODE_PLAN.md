@@ -1,4 +1,4 @@
-# Plan for the next node (updated 2026-11-24 by sislam76 on a login node, no GPU; last GPU node sg002 / mdalwai)
+# Plan for the next node (updated 2026-11-24 by sislam76 on sg035, Slurm 2351484, 14 h; previous GPU node sg002 / mdalwai)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
 to "Round 8". This file covers only what to do next, in order. The status of every item is in the tables below.
@@ -20,7 +20,7 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
    active window's index and fails). Run `squeue -j $SLURM_JOB_ID -o %L` first, and don't start a job that can't
    finish before the allocation ends.
 3. **Sanity checks.**
-   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 209 passed, 2 skipped (sg002, 2026-11-14).
+   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 212 passed, 2 skipped (sg035, 2026-11-24).
    - Run `nvidia-smi`, and check the job's memory limit: `sacct -j $SLURM_JOB_ID --format=ReqMem`. sg008 had
      80 GB, far below the node's 503 GB (see Gotchas).
 4. **Bookkeeping.** `ledger/allocations.jsonl` is absent from this repo copy, so no window's hours have been
@@ -49,6 +49,8 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
 | Stage B / C of main.tex (sg045, sg236) | Listwise: small gain, 0.716 vs 0.471 at N = 2; caption dropout: none; GRPO: negative | Report, same section |
 | Hybrid: join + learned fallback | Done (sg033, analysis): T4a zero labels A 0.961 / B 0.841–0.864; 2 lineages 0.971 / 0.975 | Report "Extraction with a learned fallback" |
 | Cascade, 32B schema reader (sg015) | Rule → VLM-schema → learned; `--hybrid-cascade`. 7B reader: T4a A 0.961 / B 0.864; 32B reader: **0.982 / 0.986 with any learned model** (learned adds ≤ 0.03); clean bridges 0.922; T1 below the parsed join | Report "Extraction with a learned fallback" |
+| Density sweep, matched concepts (sg035) | Done: 2 / 4 / 8 countries per chart, frozen readers; reference answers (n8-mix standardized) 0.684 / 0.615 / 0.557, **pre-registered P1 holds** (n2 − n8 +0.12 to +0.14, CIs exclude 0); n2 ≈ T4a (0.686), so the dense drop is density. Cells within 5% 0.72–0.75 / 0.66–0.71 / 0.54–0.57. Gap questions 0.03–0.14 at every n, even with 98.7% of needed cells within 5% (the 2% grade). n12 (1,536-token re-read, r42 / r43) 0.476. Targeted − full +0.02–0.03 at every n (n12 +0.017): no series-count router. **Stage B replicates** (0.689 / 0.652 / 0.573; n2 − n8 +0.142 [+0.081, +0.204]) | Report "Matched-concept density sweep" |
+| 32B reranker 3-chart diagnosis (sg035) | Done, negative for the reranker: v2 names 3 charts on 12 / 53, 9 / 85, 38 / 194 three-chart questions (right on 11 / 12, 9 / 9, 31 / 38). Size-neutral v3 (dev 3-chart 0.151) and coverage-rule v4 (dev 0.264, 2-chart 0.796) both fail their dev gates, so no test runs; the learned set models' 3-chart advantage (0.71) stands. Caveat: v2 on dev scores 2-chart 0.770, so the 0.80 floor was miscalibrated; v4 is +0.035 over v2 on dev | Report "Why the 32B reranker fails on 3-chart questions" |
 | T4a OWID grapher (real renderer) | Done (sg031). Stage A: **zero-shot learned image-only pair 0.925 vs frozen parsed join 0.373** (pre-registered rule: learned wins); small train split 0.968; post-hoc "Change in" rule → join 0.968. Stage B: **zero-shot set model collapses (0.243 ± 0.226; image-only set 0.352 ± 0.066)**, frozen parsed join 0.327, small train split 0.915 (image-only 0.811), post-hoc join 0.986. 32B reranker 0.700 (A) / 0.600, 3-chart 0.124 (B) | Report "Track T4a" |
 
 ## Where things stand (test split, 3 seeds)
@@ -94,22 +96,47 @@ main.tex. What main.tex proposes, what exists, and what the evidence says to bui
 | Scale (100k–500k charts), Plotly / Vega-Lite renderers | ~1k charts per dataset; our renderer, OWID's, and a second house renderer (sg236) | Renderer conventions (index axes) drive the extraction failures |
 | Real-harvested track (1–2k human questions) | T4a (automatic GT) only; T4b unstarted | The decisive test of the claim |
 
-**Start here (2026-11-24, for the next autonomous session).** The course deliverable is due at the end of November.
-- **Done since sg002 (CPU only):** the edge-case human review (§1.2; report "Human review of the oracle's edge cases").
+**Start here (updated 2026-11-24 at the end of sg035 / sislam76, Slurm 2351484).** The course deliverable is due at the end of November.
+- **Done on sg035 (results in the report, IMPLEMENTATION_STATUS "Round 9" and the status table):**
+  - *Density sweep, matched concepts* (lanes DS0 / DS / DSE / DSC, Stage B replication DSB; `chartlake_lite_dense{,_bridge}_n{2,4}`).
+    The dense-track drop is density: answers 0.684 / 0.615 / 0.557 for 2 / 4 / 8 countries (P1 pre-registered, holds; Stage B
+    replicates). Predictions are in `runs/logs/q_DS_density_gpu.sh` and `q_DSB_densebridge_gpu.sh`; analysis
+    `scripts/density_sweep.py [--stage b]`; figure `figures/dense_series_count_test.png`.
+  - *32B reranker on 3-chart questions* (lanes LV3, LV4). Two post-hoc prompts (size-neutral v3, entity-coverage v4) both failed
+    their dev gates, so there were no test runs. The learned set models' 3-chart advantage stands. Analysis
+    `scripts/size_neutral_reranker.py`.
+  - *CPU packaging*: §1.1 depth and answer tables (`report_tables.py` → `tables_generated.md`); §1.3 reader-misread panel
+    (`figures/gallery/10_reader_misread.png`); `SelectionRecord.predicted_alignment` at selection time; slide drafts
+    `reports/slides/draft_sg035_frames.tex` (edge-case review, dense track, density sweep) for the team to merge.
+  - *Lane BK*: the 32B v2 dev-split baseline (`llm32b_v2_bridge_dev_k50`: 0.624 / 2-chart 0.770 / 3-chart 0.208) shows the
+    v3 / v4 gates' 2-chart floor (0.80, set from test numbers) was miscalibrated. v4 beats v2 on dev by +0.035 but was not run on
+    test (report caveat). The 12-country point (`chartlake_lite_dense_n12`) is **budget-bound**: the 768-token table budget
+    truncates 12 × 10 tables (648 / 952 empty answers), so it is not plotted.
+  - *Lane BKT* (done): the n12 re-read with a 1,536-token budget holds its prediction. LoRA r42 0.481, unadapted 0.455, 12 / 952
+    empty, so the curve continues to 12 countries. Targeted − full is +0.017 [−0.007, +0.041]. Only r42 was re-read at 1,536
+    tokens, plus r43 in lane BKT2 (0.470, prediction held; two-seed n12 mean 0.476). r44 at 1,536 tokens is optional (about 40 min,
+    `q_BKT2_dense12_r43.sh` with r44).
 - **Waiting on the team. Don't decide these alone; ask, or work around them:**
-  - the gap-question tolerance (`chord/evaluation/reader.py:54`, 2% strict);
-  - whether to build and pre-register the series-count router for targeted reading (sg002, below);
-  - the Composable Recall@k / Alignment-F1 definitions (sg035, below);
-  - whether to fix legend placement in the renderer (edge-case review: the legend can cover needed points). Changing
-    the renderer changes every dataset built from it, so it needs new runs, not edits to old ones;
-  - slides content (§1.6), GPU-hour accounting (each member's `sacct`; no ledger), T4b (human questions).
-- **Safe to do without asking (CPU):** §1.1 answer-level and depth tables in `scripts/report_tables.py`; §1.3 the
-  missing reader-misread panel in the failure gallery; sg035's `SelectionRecord.predicted_alignment` at selection
-  time; drafting slide material for the dense track (sg025 / sg040 / sg002) and the edge-case review in a new file
-  for the team to merge (`reports/slides/chord_overview.tex` is a teammate's).
-- **GPU.** No GPU experiment is pending. Don't run more dense-reader variants on the current dense test split: the
-  bar is already decided there (sg040 / sg002). A new GPU line needs its comparison written down before any result
-  (in the queue script header, as `q_TRH_targeted_house.sh` does), or the user's approval.
+  - **the gap-question tolerance** (`chord/evaluation/reader.py:54`, 2% strict). New evidence (sg035): with 2 countries and
+    targeted reads, 98.7% of needed cells are within 5%, yet only 0.10 of gap questions pass. At every density, gap
+    questions are capped by the grade, not by reading;
+  - **the series-count router**: sg035 finds no support for it. The targeted gain is +0.02–0.03 at 2, 4 and 8 series
+    alike, so the clean-track loss is something other than series count (renderer?). Recommend dropping the router idea;
+  - the Composable Recall@k / Alignment-F1 definitions (sg035 Nov 12, below). `predicted_alignment` is now filled at
+    selection time;
+  - whether to fix legend placement in the renderer (edge-case review). This needs new datasets and runs, not edits;
+  - slides content (§1.6; drafts in `reports/slides/draft_sg035_frames.tex`), GPU-hour accounting (no ledger), T4b.
+- **Safe to do without asking (CPU):** merge nothing into `chord_overview.tex` (a teammate's); refresh
+  `reports/tables_generated.md` and figures with `scripts/reproduce_preliminary.sh`; `composable-metrics` on new runs if
+  wanted. The §1.1 / §1.3 / `predicted_alignment` items are done.
+- **GPU.** No GPU experiment is pending. Don't run more dense-reader variants on the current dense test split, and don't run
+  more reranker prompt variants on the bridges (two dev gates failed; more would be fishing). A new GPU line needs its
+  comparison in the queue script header before any result, or the user's approval. Candidates: the router idea is dropped
+  (above); a reader that handles gap questions only matters once the tolerance is decided.
+- **Gotcha (sg035):** the `left()` helper in the sg035 queue scripts (`squeue -o %L` → minutes) misreads the `MM:SS` format
+  squeue prints under one hour (56:56 → 3416 min). Fix it before reusing it for guards in the last hour.
+- **Gotcha (sg035):** never insert text into a queue script while bash runs it. Bash reads by byte offset, so append at the end
+  or make same-length edits only.
 
 **sg002 (read this first): question-conditioned reading fixes most dense cell reading but meets the bar on Stage B only.**
 - **Tool.** `targeted-read` (`chord/evaluation/targeted_read.py`) asks the VLM for only the cells a question needs on one selected chart:

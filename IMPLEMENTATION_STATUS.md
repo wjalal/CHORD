@@ -639,3 +639,38 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
   - T1 Stage A (`eval_hy_t1para_{wdi_v1,pubhold}_k20`): rule join + pair 0.558 WDI (+ OCR pair) and 0.649 OWID
     (image-only pair), above both parts; the parsed join is at the pool ceiling (0.709, 0.996) and unchanged.
 - **GPU.** Lane L33 ran the remaining 32B reranker configs (T1 OWID A, clean v2 bridge, T1 OWID bridge); all done.
+
+## Round 9 (2026-11-24, sg035 as sislam76, Slurm 2351484): density sweep, size-neutral reranker, packaging
+
+- **Matched-concept density sweep** (lanes DS0 / DS / DSE / DSC; `configs/data/chartlake_lite_dense_n{2,4}.yaml`,
+  `scripts/density_sweep.py`; report "Matched-concept density sweep"). Same concepts, years and country order as the dense
+  track, with 2 / 4 / 8 countries per chart and frozen readers. Reference-chart answers, standardized to the n8 operation mix (LoRA
+  3-seed means): 0.684 / 0.615 / 0.557. Pre-registered P1 holds (n2 − n8 +0.119 [+0.070, +0.165] for r42), and n2 matches T4a's
+  0.686, so the dense-track drop is density. Cells within 5% fall in step: 0.72–0.75 / 0.66–0.71 / 0.54–0.57. Gap questions stay at
+  0.03–0.14 even with 98.7% of needed cells within 5% (the 2% grade). Targeted − full is +0.02 to +0.03 at every n (CI includes 0),
+  so the post-hoc series-count router is not supported.
+  Stage B replication (lane DSB, `chartlake_lite_dense_bridge_n{2,4}`): 0.689 / 0.652 / 0.573; n2 − n8 +0.142 [+0.081, +0.204].
+- **`scripts/diagnose_extraction.py`** now handles OWID grapher render specs (no `chart_type`) and reports the share of all cells
+  within 5% (`cells_within_tol`).
+- **`llm-select --prompt-version v3`** (`chord/selection/llm_rerank.py`): v2 with a size-neutral 2-or-3 rule. Post-hoc prompt
+  change motivated by the v2 replies, which name 3 charts on only 12 / 53, 38 / 194 and 9 / 85 three-chart questions but are right
+  on 11 / 12, 31 / 38 and 9 / 9 of those. Lane LV3 runs it (dev gate, then the three bridges); analysis
+  `scripts/size_neutral_reranker.py`. Test `test_v3_is_v2_with_a_size_neutral_three_chart_rule`.
+  **Negative:** v3 failed its dev gate (v1 bridge dev: 3 charts named on 8 / 53, 3-chart 0.151), so no test run. Its replies
+  assume one chart per measure covers every requested country. `--prompt-version v4` (no "smallest set", plus an entity-coverage
+  rule, post hoc) also failed its dev gate (3-chart 0.264, 2-chart 0.796 < 0.80), so no test run. Test
+  `test_v4_states_entity_coverage_and_drops_smallest_set`.
+  32B v2 on the same dev split (lane BK): 0.624 / 2-chart 0.770 / 3-chart 0.208. The gates' 2-chart floor was set from test
+  numbers and was miscalibrated; v4 is +0.035 over v2 on dev (report caveat).
+- **12 countries per chart** (lane BK, `chartlake_lite_dense_n12`): budget-bound. The 768-token table budget truncates 12 × 10
+  tables, giving 648 / 952 empty LoRA answers (full-table 0.15, targeted 0.50). Lane BKT re-read it with 1,536 tokens
+  (`*_t1536`; prediction held): LoRA r42 0.481, r43 0.470 (lane BKT2), unadapted 0.455, 12 / 952 empty; targeted − full +0.017 [−0.007, +0.041].
+- **`SelectionRecord.predicted_alignment`** is filled at selection time from any scorer with `alignment_plan` (the join),
+  in `select_evidence` and `select_set`, so the join, fallback and cascade records carry it. Test
+  `test_selection_records_carry_the_join_alignment_plan_at_selection_time`.
+- **Packaging (§1.1, §1.3):** `scripts/report_tables.py` adds the Stage B pool-depth table and the answer-level table
+  (selection × reader) to `reports/tables_generated.md`; `scripts/failure_gallery.py` adds `10_reader_misread.png`, a dense
+  question whose gold charts are selected but whose reader takes Estonia's 2020 value as 97.1 instead of 90.75.
+- **Slides:** draft frames for the edge-case review and the dense track in `reports/slides/draft_sg035_frames.tex`; the teammate's
+  `chord_overview.tex` is untouched.
+- Tests: 209 passed, 2 skipped at session start; 212 passed, 2 skipped after the three new tests (sg035, 2026-11-24).

@@ -18,7 +18,7 @@ from typing import Protocol
 from chord.programs.oracle import validate_evidence_set
 from chord.programs.taxonomy import parse_operation
 from chord.schemas import PublicQuestion, SelectionRecord
-from chord.selection.pair_search import SelectionError, SelectionWeights, _normalize
+from chord.selection.pair_search import SelectionError, SelectionWeights, _normalize, predicted_alignment
 
 
 class SetScorer(Protocol):
@@ -58,7 +58,8 @@ def select_set(question: PublicQuestion, candidates: list[tuple[str, float]], sc
     return SelectionRecord(question.question_id, method, ids, selected, {c: rel[c] for c in s},
                            float(p), float(-neg_score),
                            {"set_size": len(s), "mean_relevance": sum(rel[c] for c in s) / len(s)},
-                           op, None, abstain, (time.perf_counter() - t0) * 1000)
+                           op, predicted_alignment(scorer, question, selected), abstain,
+                           (time.perf_counter() - t0) * 1000)
 
 
 _FORK_STATE: dict = {}

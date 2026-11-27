@@ -48,3 +48,19 @@ def test_v2_prompt_and_answer_line_parsing():
     # only the last Answer line counts; no Answer line at all is a fallback
     assert parse_reply("Answer: 2\nanswer: 4, 1", IDS, max_size=2, version="v2") == (["c_d", "c_a"], False)
     assert parse_reply("Charts 1 and 4 work.", IDS, max_size=2, version="v2") == (["c_a", "c_b"], True)
+
+
+def test_v3_is_v2_with_a_size_neutral_three_chart_rule():
+    v2, v3 = build_prompt(Q, IDS, OCR, 3, version="v2"), build_prompt(Q, IDS, OCR, 3, version="v3")
+    assert "use 3 only when no 2 charts are enough" in v2 and "use 3 only when" not in v3
+    assert "some questions need three charts" in v3 and "'Answer: 3, 7'" in v3
+    assert build_prompt(Q, IDS, OCR, 2, version="v3") == build_prompt(Q, IDS, OCR, 2, version="v2")
+    assert parse_reply("Chart 1 and 2.\nAnswer: 4, 1, 2", IDS, max_size=3, version="v3") == (["c_d", "c_a", "c_b"], False)
+
+
+def test_v4_states_entity_coverage_and_drops_smallest_set():
+    v4 = build_prompt(Q, IDS, OCR, 3, version="v4")
+    assert "smallest set" not in v4 and "covers only the countries named in its text" in v4
+    assert "some questions need three charts" in v4 and "'Answer: 3, 7'" in v4
+    assert "smallest set" in build_prompt(Q, IDS, OCR, 3, version="v3")
+    assert parse_reply("Answer: 2, 4, 1", IDS, max_size=3, version="v4") == (["c_b", "c_d", "c_a"], False)
