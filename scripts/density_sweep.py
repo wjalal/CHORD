@@ -28,7 +28,14 @@ STAGE = "a"  # "b": the set-setting replication (lane DSB) on chartlake_lite_den
 DATASETS_B = {2: "chartlake_lite_dense_bridge_n2", 4: "chartlake_lite_dense_bridge_n4", 8: "chartlake_lite_dense_bridge"}
 
 
+SPLIT = "test"  # "dev": our renderer's World Bank charts at the same density (lane RD, sg032)
+
+
 def run_dir(n: int, reader: str) -> str:
+    sfx = "_t1536" if n == 12 and reader != "targeted7b" else ""  # 768 tokens truncate 12 x 10 tables (lane BKT)
+    if SPLIT == "dev":
+        ev = "eval_dense_bm25_k20" if n == 8 else f"eval_dense_n{n}_bm25_k20"
+        return f"tableqadev_{reader}{sfx}_{ev}"
     if STAGE == "b":
         if n == 8:
             return {"loratable7b_r42": "tableqaap_evalsets_denseb_rrf_k40", "loratable7b_r43": "tableqaap_evalsets_denseb_rrf_r43_k40",
@@ -40,7 +47,7 @@ def run_dir(n: int, reader: str) -> str:
                 "loratable7b_r44": "tableqaap_eval_dense_rrf_r44_k20", "vlmtable7b": "tableqa7b_eval_dense_rrf_k20",
                 "targeted7b": "tableqatg7b_eval_dense_rrf_k20"}[reader]
     ev = f"eval_dense_n{n}_bm25_k20"
-    return f"tableqatg7b_{ev}" if reader == "targeted7b" else f"tableqa_{reader}_{ev}"
+    return f"tableqatg7b_{ev}" if reader == "targeted7b" else f"tableqa_{reader}{sfx}_{ev}"
 
 
 def load_rows(runs: Path, n: int, reader: str, ops: dict) -> list[dict] | None:
@@ -77,9 +84,10 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-root", required=True)
     ap.add_argument("--stage", choices=["a", "b"], default="a")
+    ap.add_argument("--split", choices=["test", "dev"], default="test")
     a = ap.parse_args()
-    global STAGE, DATASETS
-    STAGE = a.stage
+    global STAGE, DATASETS, SPLIT
+    STAGE, SPLIT = a.stage, a.split
     if STAGE == "b":
         DATASETS = DATASETS_B
     runs = Path(a.data_root) / "runs"
@@ -93,7 +101,7 @@ def main() -> int:
             continue
         for line in qf.read_text().splitlines():
             q = json.loads(line)
-            if q["split"] == "test":
+            if q["split"] == SPLIT:
                 ops[q["question_id"]] = q["program"].get("op")
                 c[q["program"].get("op")] += 1
         mix[n] = dict(c)
@@ -146,7 +154,8 @@ def main() -> int:
         lo, hi = np.quantile(d, [.025, .975])
         res["targeted_minus_full"][str(n)] = {"diff": raw(pr), "ci": [float(lo), float(hi)], "n": len(pr)}
         print(f"  n{n}: {raw(pr):+.3f} [{lo:+.3f}, {hi:+.3f}] (n = {len(pr)})")
-    (REPO / "reports" / ("density_sweep.json" if STAGE == "a" else "density_sweep_stage_b.json")).write_text(json.dumps(res, indent=2, default=float))
+    (REPO / "reports" / ("density_sweep.json" if STAGE == "a" else "density_sweep_stage_b.json").replace(
+        ".json", "_dev.json" if SPLIT == "dev" else ".json")).write_text(json.dumps(res, indent=2, default=float))
     return 0
 
 

@@ -150,6 +150,35 @@ The best learned set model is the pool-negative family: top-40 pools on v1 and O
     0.770, 3-chart 0.208, so v2 would also miss the 0.80 floor. Against v2 on the same split: v3 +0.030 overall (2-chart
     +0.059, 3-chart −0.057); v4 +0.035 (2-chart +0.026, 3-chart +0.057). v4 is a modest improvement that was not taken to test,
     by the rule as written. Neither changes the conclusion: 3-chart success of 0.15–0.26 is far below the learned set models'.
+  - **A second LLM family, original prompt: phi-4** (sg032, lane PH; `phi4_v2_{bridge,bridge2,pubbridge}_k*`; `llm-select`'s
+    text-only path; analysis `scripts/size_neutral_reranker.py`). microsoft/phi-4 (14B, text) gets the unchanged v2 prompt on
+    the same pools, k and budgets as Qwen2.5-VL-32B, with no dev tuning. Predictions in `q_PH_phi4_reranker.sh`, written before
+    any reply.
+
+    | Bridge (test) | phi-4 all / 2-chart / 3-chart [95% CI] | Qwen-32B | Learned set (3 seeds) |
+    |---|---|---|---|
+    | v1, k = 50 | 0.743 / 0.856 / **0.415** [0.288, 0.538] | 0.709 / 0.882 / 0.208 | 0.828 / 0.869 / 0.711 |
+    | v2, k = 80 | 0.716 / 0.855 / **0.306** [0.190, 0.425] | 0.680 / 0.876 / 0.106 | 0.835 / 0.874 / 0.722 |
+    | OWID, k = 40 | 0.669 / 0.797 / **0.299** [0.205, 0.390] | 0.649 / 0.818 / 0.160 | 0.857 / 0.906 / 0.715 |
+
+    - **The bar holds on every bridge.** The learned set models' 3-chart success exceeds phi-4's by +0.30 / +0.42 / +0.42, against
+      CI half-widths of 0.13 / 0.12 / 0.09. Phi-4 is below the learned models overall too. The "3-chart ≤ 0.40" prediction holds on
+      v2 and OWID and narrowly misses on v1 (0.415).
+    - **Phi-4 is the stronger zero-shot reranker.** It beats Qwen-32B overall and on 3-chart on all three bridges, because it names 3
+      charts far more often (29 / 53, 40 / 85, 88 / 194; right on 22, 26, 58 of those). It also over-selects 3 on some 2-chart
+      questions (9, 5, 42). The learned models' 3-chart advantage is not an artifact of one LLM family.
+    - **Stage A (pairs, lane PHA; `phi4_v2_{wdi_v1,wdi_v1hold,pubhold}_k20`).** Phi-4 scores 0.956 / 0.921 / 0.906 (WDI v1 /
+      unemployment holdout / OWID publisher holdout). Qwen-32B scores 0.927 / 0.914 / 0.886 and the best learned pair 0.903 / 0.892
+      / 0.610. The prediction holds (within 0.10 of 32B everywhere, above learned on OWID). **On pairs a zero-shot LLM reranker
+      beats the learned pair models on every Stage A track; the learned models' remaining edge is 3-chart set assembly.**
+    - **Real-renderer tracks (lane PHB; `phi4_v2_{t4a_owidg,house,dense_rrf}_k20`, `phi4_v2_{t4a_owidgb,houseb}_k40`,
+      `phi4_v2_denseb_rrf_k40`).** Predictions in `q_PHB_phi4_realtracks.sh`, all held. Phi-4, strict (3-chart): T4a B 0.652 (0.345),
+      house B 0.742 (0.400), dense B 0.533 (0.187); pairs T4a A 0.795, house A 0.751, dense A 0.756. Qwen-32B: 0.600 (0.124), 0.710
+      (0.326), 0.582 (0.053); 0.700, 0.745, 0.736. Phi-4 beats 32B on 5 of 6 tracks, and stays 0.23–0.44 below the cascade (0.986 /
+      0.970 / 0.968) on every bridge. **Caveat for the learned-model claim:** on these real-renderer bridges the *zero-shot* learned
+      set models collapse (T4a B 0.243, house B 0.205), so phi-4 beats them there. The learned models' 3-chart edge over zero-shot
+      LLMs holds on the clean bridges and with labelled lineages (T4a B N = 2 listwise 0.716; house B N = 2 0.775). The cascade is
+      the best method on every track.
 - **Zero-shot listwise reranking over OCR text is weak without reasoning.**
   - 7B v1 picks two charts of the same measure on half of WDI v1 (99 / 206 `redundant_same_measure`) and never
     assembles a 3-chart set.
@@ -1079,9 +1108,42 @@ rows).**
       `tableqa_*_t1536_eval_dense_n12_bm25_k20`; prediction in `q_BKT_dense12_budget.sh`, written before any read: LoRA r42 below
       n8's 0.551 and above 0.151, with under 10% empty). It holds: LoRA r42 0.481 [0.447, 0.516] standardized (raw 0.484), unadapted
       7B 0.455, 12 / 952 empty. Cells within 5% on the 12-series charts are 0.39 / 0.42. So with 12 countries the curve continues:
-      0.684 / 0.615 / 0.557 / 0.476 for 2 / 4 / 8 / 12 (n12: LoRA r42 0.481, r43 0.470 [0.446, 0.495] from lane BKT2, 6 empty; r44 not run). Targeted − full (r42, 1,536 tokens, paired) is +0.017
+      0.684 / 0.615 / 0.557 / 0.477 for 2 / 4 / 8 / 12 (n12: LoRA r42 0.481, r43 0.470 (lane BKT2), r44 0.479 (lane BKT3, sg032); each
+      below its own n8 seed by 0.07–0.09, CIs excluding 0). Targeted − full (r42, 1,536 tokens, paired) is +0.017
       [−0.007, +0.041], the same small gain as at 2–8 series. Beyond 8 series, targeting helps only when the full transcript is
       truncated.
+    - **Selection across density** (sg032, lanes SD / SDE, post-hoc diagnostic SDB; `eval_dense_n{2,4,12}_rrf_k20`, `_beta2`). The
+      n8 selection pipeline was rebuilt unchanged on n2 / n4 / n12: fused pools, LoRA-table join (1,536-token tables at n12), 32B +
+      LoRA schema, zero-shot learned pair models (3 seeds each, trained per track as on n8), fallback and cascade. Predictions in
+      `q_SD_selection_density_gpu.sh`, before any run: S1 cascade ≥ 0.95, S2 learned pair ≥ 0.90, S3 pool ceiling ≥ 0.98 at every n.
+      Strict success on test (n2 / n4 / n8 / n12):
+
+      | Method | dev-tuned β (frozen protocol) | β fixed at 2.0 (post hoc) |
+      |---|---|---|
+      | Cascade, zero-shot fallback (3 seeds) | 0.958 / 0.955 / 0.996 / **0.926** | 1.000 / 0.997 / 0.996 / 0.996 |
+      | 32B-schema join | 0.913 / 0.937 / 0.990 / 0.921 | 0.987 / 0.974 / 0.990 / 0.989 |
+      | Learned pair, zero-shot (3 seeds) | **0.891 / 0.536** / 0.973 / **0.413** | 0.999 / 0.889 / 0.973 / 0.793 |
+      | Pool ceiling (oracle) | 1.000 / 1.000 / 0.999 / 0.999 | same |
+      | Top-2 | 0.148 / 0.170 / 0.181 / 0.147 | same |
+
+      - **As pre-registered: S3 holds. S1 fails at n12 (0.926). S2 fails at n2, n4 and n12**, with large seed spread (n4: 0.32 / 0.61
+        / 0.68).
+      - **Most of the failure is the tuning protocol, not density (post-hoc diagnosis).** β is tuned on each track's dev split, which
+        is our renderer's World Bank charts. At n2 / n4 / n12 that split saturates (strict 0.96–1.00 at every β ≥ 0.5), so the
+        tie rule picks β = 0.25–0.5. At n8 dev was harder and picked 2.0. On OWID test, low β lets relevance outweigh
+        compatibility. At n2 all 20 join failures had compatibility 0 while the gold pair was in the pool. Re-scored with one
+        fixed β (n8's choice, `evaluate --fixed-beta`, sg032), the cascade is 0.996–1.000 and the join 0.974–0.990 at every
+        density. Density does reach the learned pair model: 0.793 at n12, though not monotonically (n4 0.889 < n8 0.973).
+      - **Reading falls with density while extraction-based selection does not**, once β is not chosen on a saturated split. Tuning
+        β on in-renderer dev questions that are too easy is a protocol weakness for zero-shot transfer: report the β sensitivity
+        or fix β in advance.
+    - **The effect replicates on our renderer, more steeply** (sg032, lane RD; `tableqadev_*`; `density_sweep.py --split dev`). The
+      density tracks' dev split holds World Bank charts drawn by our renderer at the same density (53 / 84 / 154 / 183 questions). They
+      were read by the same frozen readers. Prediction written before any dev answer: the ordering n2 > n4 > n8 > n12 in LoRA seed
+      means. It holds. Standardized LoRA means are 0.810 / 0.662 / 0.468 / 0.372 (unadapted 0.582 / 0.621 / 0.416 / 0.315), and
+      n2 − n8 is +0.30 to +0.40 with every CI excluding 0. The LoRA readers were trained on this renderer's sparse charts, so at
+      n2 they read precisely enough for 27–46% of gap questions to pass the 2% grade (OWID n2: 6–14%). **The grade caps gap
+      questions unless reading is near-exact; it is not an absolute cap.**
     - **Stage B replication holds** (lane DSB, `chartlake_lite_dense_bridge_n{2,4}`, `tableqa_*_evalsets_denseb_n{2,4}_bm25_k40`;
       `density_sweep.py --stage b`). Its prediction was written after the Stage A result, so it is a replication, not an
       independent test. Standardized reference-chart answers, LoRA r42 / r43 / r44: n2 0.710 / 0.671 / 0.687 (mean 0.689), n4 0.631 /
@@ -1894,6 +1956,7 @@ from the current repo copy.
 | — | sachinde | sg035, 1199373 | 35 | 9.2 h¶ | 6.5 h¶ |
 | — | mdalwai | sg002, 1364365 | 64 | 6.7 h‖ | 7.5 h‖ |
 | — | sislam76 | sg035, 2351484 | 50 | 6.3 h\*\* | 11.4 h\*\* |
+| — | sislam76 | sg032, 2490089 | 63 | 13.4 h†† | 13.4 h†† |
 
 \* Counted at 00:00 MST on 2026-10-26, with `llm32b_v2_pubbridge_k40` still running (it finished at 01:35 MST) and the job due to end at
 about 02:10. The count includes the two `_INVALID` reranker runs.
@@ -1924,6 +1987,11 @@ from `_INVALID_cutoff` keep their original jobs and are not counted here. No GPU
 The LoRA table reads (`scripts/table_lora.py apply`, about 6 h of GPU across the density sweep) write no `run.json`, so they are not in
 the run hours. The GPU ran from 14:52 (18 min after the session started) to the end of the window: the density sweep (DS, DSB, BK), the
 32B reranker dev gates (LV3, LV4) and the v2 dev baseline.
+
+†† Counted at 00:20 MST on 2026-11-28, about 1.5 h before the job ended, with all runs finished. The window ran the third n12 seed,
+selection across density (lanes SD / SDE / SDB) and phi-4 as a second reranker family on 12 tracks (lanes PH / PHA / PHB; about 11 h
+of GPU, the window's main job). As before, the LoRA table reads write no `run.json`. The GPU was busy from 10:05 (15 min after the
+session started) to 00:13; the last 1.5 h were left idle because no planned job could finish in them.
 
 - Window 1 alone: the first preliminary pipeline (4 encodes, OCR of 360 charts, 30 pair trainings, 9 evaluations)
   took about 0.41 h of job wall time, inside an interactive allocation held for about 3.2 h.

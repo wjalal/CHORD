@@ -1,4 +1,4 @@
-# Plan for the next node (updated 2026-11-24 by sislam76 on sg035, Slurm 2351484, 14 h; previous GPU node sg002 / mdalwai)
+# Plan for the next node (updated 2026-11-28 by sislam76 at the end of sg032, Slurm 2490089; previous node sg035 / sislam76)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
 to "Round 8". This file covers only what to do next, in order. The status of every item is in the tables below.
@@ -49,7 +49,9 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
 | Stage B / C of main.tex (sg045, sg236) | Listwise: small gain, 0.716 vs 0.471 at N = 2; caption dropout: none; GRPO: negative | Report, same section |
 | Hybrid: join + learned fallback | Done (sg033, analysis): T4a zero labels A 0.961 / B 0.841–0.864; 2 lineages 0.971 / 0.975 | Report "Extraction with a learned fallback" |
 | Cascade, 32B schema reader (sg015) | Rule → VLM-schema → learned; `--hybrid-cascade`. 7B reader: T4a A 0.961 / B 0.864; 32B reader: **0.982 / 0.986 with any learned model** (learned adds ≤ 0.03); clean bridges 0.922; T1 below the parsed join | Report "Extraction with a learned fallback" |
-| Density sweep, matched concepts (sg035) | Done: 2 / 4 / 8 countries per chart, frozen readers; reference answers (n8-mix standardized) 0.684 / 0.615 / 0.557, **pre-registered P1 holds** (n2 − n8 +0.12 to +0.14, CIs exclude 0); n2 ≈ T4a (0.686), so the dense drop is density. Cells within 5% 0.72–0.75 / 0.66–0.71 / 0.54–0.57. Gap questions 0.03–0.14 at every n, even with 98.7% of needed cells within 5% (the 2% grade). n12 (1,536-token re-read, r42 / r43) 0.476. Targeted − full +0.02–0.03 at every n (n12 +0.017): no series-count router. **Stage B replicates** (0.689 / 0.652 / 0.573; n2 − n8 +0.142 [+0.081, +0.204]) | Report "Matched-concept density sweep" |
+| Density sweep, matched concepts (sg035) | Done: 2 / 4 / 8 countries per chart, frozen readers; reference answers (n8-mix standardized) 0.684 / 0.615 / 0.557, **pre-registered P1 holds** (n2 − n8 +0.12 to +0.14, CIs exclude 0); n2 ≈ T4a (0.686), so the dense drop is density. Cells within 5% 0.72–0.75 / 0.66–0.71 / 0.54–0.57. Gap questions 0.03–0.14 at every n, even with 98.7% of needed cells within 5% (the 2% grade). n12 (1,536-token re-read, 3 seeds) 0.477. Our renderer (dev split) replicates, more steeply: 0.810 / 0.662 / 0.468 / 0.372. Targeted − full +0.02–0.03 at every n (n12 +0.017): no series-count router. **Stage B replicates** (0.689 / 0.652 / 0.573; n2 − n8 +0.142 [+0.081, +0.204]) | Report "Matched-concept density sweep" |
+| Selection across density (sg032) | Done: cascade 0.958 / 0.955 / 0.996 / 0.926 (n2 / n4 / n8 / n12) under the frozen dev-tuned β; S1 fails at n12, S2 (learned ≥ 0.90) fails at n2 / n4 / n12, S3 holds. Post hoc: the dev split saturates and picks low β; with β fixed at 2.0 the cascade is 0.996–1.000 at every n and learned falls only at n12 (0.793). Reading degrades with density; extraction-based selection does not | Report "Selection across density" |
+| phi-4 reranker, second LLM family (sg032) | Done on the clean bridges (original v2 prompt, no tuning): 0.743 / 0.716 / 0.669, 3-chart 0.415 / 0.306 / 0.299; beats Qwen-32B everywhere, but the learned set models keep the 3-chart lead (+0.30 / +0.42 / +0.42 > CI half-widths). Stage A (lane PHA): 0.956 / 0.921 / 0.906, above Qwen-32B and the learned pair everywhere. Real-renderer tracks (lane PHB): beats 32B on 5 / 6, 0.23–0.44 below the cascade on the bridges, and beats the zero-shot learned set models there (T4a B 0.652 vs 0.243) | Report "A second LLM family" |
 | 32B reranker 3-chart diagnosis (sg035) | Done, negative for the reranker: v2 names 3 charts on 12 / 53, 9 / 85, 38 / 194 three-chart questions (right on 11 / 12, 9 / 9, 31 / 38). Size-neutral v3 (dev 3-chart 0.151) and coverage-rule v4 (dev 0.264, 2-chart 0.796) both fail their dev gates, so no test runs; the learned set models' 3-chart advantage (0.71) stands. Caveat: v2 on dev scores 2-chart 0.770, so the 0.80 floor was miscalibrated; v4 is +0.035 over v2 on dev | Report "Why the 32B reranker fails on 3-chart questions" |
 | T4a OWID grapher (real renderer) | Done (sg031). Stage A: **zero-shot learned image-only pair 0.925 vs frozen parsed join 0.373** (pre-registered rule: learned wins); small train split 0.968; post-hoc "Change in" rule → join 0.968. Stage B: **zero-shot set model collapses (0.243 ± 0.226; image-only set 0.352 ± 0.066)**, frozen parsed join 0.327, small train split 0.915 (image-only 0.811), post-hoc join 0.986. 32B reranker 0.700 (A) / 0.600, 3-chart 0.124 (B) | Report "Track T4a" |
 
@@ -96,47 +98,43 @@ main.tex. What main.tex proposes, what exists, and what the evidence says to bui
 | Scale (100k–500k charts), Plotly / Vega-Lite renderers | ~1k charts per dataset; our renderer, OWID's, and a second house renderer (sg236) | Renderer conventions (index axes) drive the extraction failures |
 | Real-harvested track (1–2k human questions) | T4a (automatic GT) only; T4b unstarted | The decisive test of the claim |
 
-**Start here (updated 2026-11-24 at the end of sg035 / sislam76, Slurm 2351484).** The course deliverable is due at the end of November.
-- **Done on sg035 (results in the report, IMPLEMENTATION_STATUS "Round 9" and the status table):**
-  - *Density sweep, matched concepts* (lanes DS0 / DS / DSE / DSC, Stage B replication DSB; `chartlake_lite_dense{,_bridge}_n{2,4}`).
-    The dense-track drop is density: answers 0.684 / 0.615 / 0.557 for 2 / 4 / 8 countries (P1 pre-registered, holds; Stage B
-    replicates). Predictions are in `runs/logs/q_DS_density_gpu.sh` and `q_DSB_densebridge_gpu.sh`; analysis
-    `scripts/density_sweep.py [--stage b]`; figure `figures/dense_series_count_test.png`.
-  - *32B reranker on 3-chart questions* (lanes LV3, LV4). Two post-hoc prompts (size-neutral v3, entity-coverage v4) both failed
-    their dev gates, so there were no test runs. The learned set models' 3-chart advantage stands. Analysis
-    `scripts/size_neutral_reranker.py`.
-  - *CPU packaging*: §1.1 depth and answer tables (`report_tables.py` → `tables_generated.md`); §1.3 reader-misread panel
-    (`figures/gallery/10_reader_misread.png`); `SelectionRecord.predicted_alignment` at selection time; slide drafts
-    `reports/slides/draft_sg035_frames.tex` (edge-case review, dense track, density sweep) for the team to merge.
-  - *Lane BK*: the 32B v2 dev-split baseline (`llm32b_v2_bridge_dev_k50`: 0.624 / 2-chart 0.770 / 3-chart 0.208) shows the
-    v3 / v4 gates' 2-chart floor (0.80, set from test numbers) was miscalibrated. v4 beats v2 on dev by +0.035 but was not run on
-    test (report caveat). The 12-country point (`chartlake_lite_dense_n12`) is **budget-bound**: the 768-token table budget
-    truncates 12 × 10 tables (648 / 952 empty answers), so it is not plotted.
-  - *Lane BKT* (done): the n12 re-read with a 1,536-token budget holds its prediction. LoRA r42 0.481, unadapted 0.455, 12 / 952
-    empty, so the curve continues to 12 countries. Targeted − full is +0.017 [−0.007, +0.041]. Only r42 was re-read at 1,536
-    tokens, plus r43 in lane BKT2 (0.470, prediction held; two-seed n12 mean 0.476). r44 at 1,536 tokens is optional (about 40 min,
-    `q_BKT2_dense12_r43.sh` with r44).
+**Start here (updated 2026-11-28 at the end of sg032 / sislam76, Slurm 2490089).** The course deliverable is due at the end of November.
+- **Done on sg032 (report, IMPLEMENTATION_STATUS "Round 10", status table):**
+  - *Density sweep completed*: n12 has three seeds at 1,536 tokens (0.477), and our renderer replicates the effect more steeply
+    (dev split, 0.810 / 0.662 / 0.468 / 0.372; lane RD). Figure `figures/dense_series_count_test.png` now spans 2–12.
+  - *Selection across density* (lanes SD / SDE / SDB): the cascade, join and pool ceiling hold at 2–12 countries once β is fixed
+    (cascade 0.996–1.000). Under the frozen dev-tuned β, pre-registered S1 / S2 fail at some densities, because the dev split
+    (our renderer) saturates and the tie rule picks a low β. The learned pair model is what density reaches first (0.793 at n12).
+  - *phi-4 as a second LLM family* (lanes PH / PHA / PHB, original v2 prompt): beats Qwen-32B on 11 of 12 tracks, including
+    every Stage A track (0.956 / 0.921 / 0.906, above the learned pair). On the clean bridges the learned set models keep the
+    3-chart lead (0.71–0.72 vs 0.30–0.42). On real-renderer bridges phi-4 beats the *zero-shot* learned set models (T4a B 0.652
+    vs 0.243), and the cascade is best everywhere.
+  - Code: `evaluate --fixed-beta` (diagnostic); `llm-select` text-only path (`microsoft/phi-4`); `density_sweep.py --split dev`.
+    Tests 212 passed, 2 skipped. `scripts/reproduce_preliminary.sh` exits 0, and every older figure is byte-identical.
+  - Slide drafts for all of this: `reports/slides/draft_sg035_frames.tex` (the teammate's `chord_overview.tex` is untouched).
+- **Done on sg035:** see IMPLEMENTATION_STATUS "Round 9" (density sweep, reranker 3-chart diagnosis, §1.1 / §1.3 packaging,
+  `predicted_alignment`).
 - **Waiting on the team. Don't decide these alone; ask, or work around them:**
-  - **the gap-question tolerance** (`chord/evaluation/reader.py:54`, 2% strict). New evidence (sg035): with 2 countries and
-    targeted reads, 98.7% of needed cells are within 5%, yet only 0.10 of gap questions pass. At every density, gap
-    questions are capped by the grade, not by reading;
-  - **the series-count router**: sg035 finds no support for it. The targeted gain is +0.02–0.03 at 2, 4 and 8 series
-    alike, so the clean-track loss is something other than series count (renderer?). Recommend dropping the router idea;
-  - the Composable Recall@k / Alignment-F1 definitions (sg035 Nov 12, below). `predicted_alignment` is now filled at
-    selection time;
-  - whether to fix legend placement in the renderer (edge-case review). This needs new datasets and runs, not edits;
-  - slides content (§1.6; drafts in `reports/slides/draft_sg035_frames.tex`), GPU-hour accounting (no ledger), T4b.
-- **Safe to do without asking (CPU):** merge nothing into `chord_overview.tex` (a teammate's); refresh
-  `reports/tables_generated.md` and figures with `scripts/reproduce_preliminary.sh`; `composable-metrics` on new runs if
-  wanted. The §1.1 / §1.3 / `predicted_alignment` items are done.
-- **GPU.** No GPU experiment is pending. Don't run more dense-reader variants on the current dense test split, and don't run
-  more reranker prompt variants on the bridges (two dev gates failed; more would be fishing). A new GPU line needs its
-  comparison in the queue script header before any result, or the user's approval. Candidates: the router idea is dropped
-  (above); a reader that handles gap questions only matters once the tolerance is decided.
-- **Gotcha (sg035):** the `left()` helper in the sg035 queue scripts (`squeue -o %L` → minutes) misreads the `MM:SS` format
-  squeue prints under one hour (56:56 → 3416 min). Fix it before reusing it for guards in the last hour.
-- **Gotcha (sg035):** never insert text into a queue script while bash runs it. Bash reads by byte offset, so append at the end
-  or make same-length edits only.
+  - **the gap-question tolerance** (`chord/evaluation/reader.py:54`, 2% strict). With 2 OWID countries and targeted reads,
+    98.7% of needed cells are within 5% yet only 0.10 of gap questions pass; on our renderer at n2, where reading is near-exact,
+    0.27–0.46 pass. The grade caps gap questions unless reading is near-exact;
+  - **the series-count router**: not supported (targeted gain +0.02–0.03 at 2, 4, 8 and 12 series). Recommend dropping it;
+  - **β tuning for zero-shot transfer** (new, sg032): `evaluate` tunes the compatibility weight on the track's own dev split,
+    which saturates on easy in-renderer dev questions and then picks a low β that hurts OWID test. Options: fix β in advance
+    (e.g. 2.0, n8's choice), tune on a harder or held-out-renderer dev split, or report β sensitivity. Existing reported numbers
+    use the frozen protocol and are unchanged;
+  - **how to scope the learned-model claim**: learned set compatibility beats two zero-shot LLM families on 3-chart sets
+    in-renderer, but zero-shot on new renderers it loses to phi-4, and the extraction cascade beats everything everywhere;
+  - the Composable Recall@k / Alignment-F1 definitions; legend placement in the renderer (needs new datasets); slides
+    content (§1.6), GPU-hour accounting (no ledger), T4b.
+- **Safe to do without asking (CPU):** `scripts/reproduce_preliminary.sh` after new runs; `composable-metrics` on the
+  `eval_dense_n*_rrf_k20` runs if the definitions are accepted; merging nothing into `chord_overview.tex`.
+- **GPU.** No GPU experiment is pending. Don't run more dense-reader variants on the current dense test split, or more
+  reranker prompt variants on the bridges. Possible next lines, each needing a header bar first: phi-4 on the paraphrased
+  tracks (T1, T4a × paraphrase; the 32B rows exist); the selection-across-density sweep with a β rule fixed in advance
+  (would turn the post-hoc `_beta2` diagnosis into a pre-registered result).
+- **Gotchas (sg035):** never insert text into a running queue script (bash reads by byte offset; append or same-length edits
+  only). The sg035 `left()` helper misreads squeue's sub-hour `MM:SS`; the sg032 scripts use a fixed version.
 
 **sg002 (read this first): question-conditioned reading fixes most dense cell reading but meets the bar on Stage B only.**
 - **Tool.** `targeted-read` (`chord/evaluation/targeted_read.py`) asks the VLM for only the cells a question needs on one selected chart:

@@ -494,11 +494,14 @@ def series_count_figure(runs: Path, out: Path) -> dict:
     data = {"answers": {}, "cells": {}}
     for rd in dsw.READERS:
         data["answers"][rd] = {n: (dsw.standardized(r, w8) if (r := dsw.load_rows(runs, n, rd, ops)) else None) for n in ns}
-    ns = [n for n in ns if n != 12]  # n12 (lane BK) is budget-bound at 768 tokens: reported in the text, not plotted
+    # n12: only the 1,536-token reads (768 tokens truncate 12 x 10 tables; lanes BKT*, cells from lane RD), when all exist
+    n12 = runs / "diag_extract_dense_n12_t1536_all" / "summary.json"
+    ns = [n for n in ns if n != 12 or (n12.exists() and len(json.loads(n12.read_text())) == 4)]
     for n in ns:
         tag = "dense" if n == 8 else f"dense_n{n}"
-        summ = json.loads((runs / f"diag_extract_{tag}" / "summary.json").read_text())
-        data["cells"][n] = {rd.replace(f"_{tag}", ""): v[f"owid_grapher/?/{n}series"]["cells_within_tol"]
+        f = n12 if n == 12 else runs / f"diag_extract_{tag}" / "summary.json"
+        summ = json.loads(f.read_text())
+        data["cells"][n] = {rd.replace(f"_{tag}", "").replace("_t1536", ""): v[f"owid_grapher/?/{n}series"]["cells_within_tol"]
                             for rd, v in summ.items()}
     lora = [f"loratable7b_r{s}" for s in (42, 43, 44)]
     fig, axes = plt.subplots(1, 2, figsize=(10, 3.8), dpi=150, facecolor=SURFACE)
@@ -507,34 +510,35 @@ def series_count_figure(runs: Path, out: Path) -> dict:
     series = [("LoRA table reader (3 seeds)", [[data["answers"][r][n] for r in lora] for n in ns]),
               ("Unadapted 7B tables", [[data["answers"]["vlmtable7b"][n]] for n in ns]),
               ("Targeted 7B reads", [[data["answers"]["targeted7b"][n]] for n in ns])]
-    for (lab, vals), color, mk, dy in zip(series, SLOTS, "osD", (-13, -13, 7)):
+    for (lab, vals), color, mk, dy in zip(series, SLOTS, "osD", (-17, -15, 6)):
         m = [float(np.mean(v)) for v in vals]
         ax.plot(ns, m, color=color, marker=mk, linewidth=1.8, label=lab)
         if len(vals[0]) > 1:
             ax.vlines(ns, [min(v) for v in vals], [max(v) for v in vals], color=color, linewidth=1)
-        ax.annotate(lab, (ns[-1], m[-1]), xytext=(-6, dy), textcoords="offset points", ha="right", fontsize=7, color=color)
+
     ax.axhline(0.686, color=INK, linestyle="--", linewidth=1)
     ax.annotate("T4a (15 values), LoRA r42", (8, 0.686), xytext=(-4, 4), textcoords="offset points", ha="right",
                 fontsize=7, color=INK2)
     ax.set_xticks(ns)
     ax.set_xlabel("Countries per chart (10 years each)", fontsize=8, color=INK)
     ax.set_ylabel("Reference-chart answers (n8 operation mix)", fontsize=8, color=INK)
-    ax.set_ylim(0.4, 0.8)
+    ax.legend(loc="lower left", fontsize=7, frameon=False)
+    ax.set_ylim(0.3, 0.8)
     ax = axes[1]
     _style(ax)
     for (lab, keys), color, mk in zip([("LoRA table reader (3 seeds)", lora), ("Unadapted 7B tables", ["vlmtable7b"])],
                                       SLOTS, "os"):
         vals = [[data["cells"][n][k] for k in keys] for n in ns]
         m = [float(np.mean(v)) for v in vals]
-        ax.plot(ns, m, color=color, marker=mk, linewidth=1.8)
+        ax.plot(ns, m, color=color, marker=mk, linewidth=1.8, label=lab)
         if len(keys) > 1:
             ax.vlines(ns, [min(v) for v in vals], [max(v) for v in vals], color=color, linewidth=1)
-        ax.annotate(lab, (ns[-1], m[-1]), xytext=(-8, 16 if len(keys) > 1 else -14), textcoords="offset points", ha="right",
-                    fontsize=7, color=color)
+
     ax.set_xticks(ns)
     ax.set_xlabel("Countries per chart (10 years each)", fontsize=8, color=INK)
     ax.set_ylabel("Cells read within 5% (test charts)", fontsize=8, color=INK)
-    ax.set_ylim(0.4, 0.8)
+    ax.legend(loc="lower left", fontsize=7, frameon=False)
+    ax.set_ylim(0.3, 0.8)
     fig.suptitle("Same concepts, years and countries: reading falls with the number of series per chart",
                  fontsize=10, color=INK, x=0.01, ha="left")
     fig.tight_layout()

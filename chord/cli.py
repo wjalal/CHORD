@@ -229,7 +229,8 @@ def cmd_evaluate(args) -> int:
                         query_runs=args.query_run, pool_dataset=args.pool_dataset,
                         join_parse=args.join_parse, join_posthoc_rel=args.join_posthoc_rel,
                         join_vlm=_join_vlm(args), hybrid_fallback=args.hybrid_fallback,
-                        hybrid_cascade=args.hybrid_cascade, ranks_run=args.ranks_run)
+                        hybrid_cascade=args.hybrid_cascade, ranks_run=args.ranks_run,
+                        fixed_beta=args.fixed_beta)
 
 
 def cmd_encode_ocr_text(args) -> int:
@@ -595,6 +596,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("evaluate", help="all selection methods on one dataset, per split")
     _add_storage(s)
+    s.add_argument("--fixed-beta", type=float, default=None,
+                   help="diagnostic: one compatibility weight for every learned / join scorer instead of tuning on dev")
     s.add_argument("--dataset", required=True)
     s.add_argument("--output-dir", required=True)
     s.add_argument("--retriever", choices=["bm25", "bm25_ocr", "siglip2", "random", "ranks", "rrf_ranks"], required=True)

@@ -1133,7 +1133,10 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
                  derender_join: list[str] | None = None, query_runs: list[str] | None = None,
                  pool_dataset: str | None = None, join_parse: str | None = None,
                  join_posthoc_rel: bool = False, join_vlm: tuple[str, str] | None = None,
-                 hybrid_fallback: bool = False, hybrid_cascade: bool = False, ranks_run: str | None = None) -> int:
+                 hybrid_fallback: bool = False, hybrid_cascade: bool = False, ranks_run: str | None = None,
+                 fixed_beta: float | None = None) -> int:
+    """``fixed_beta`` (diagnostic, sg032): use this compatibility weight for every learned / join scorer instead of tuning
+    it on dev (the dev strict-by-beta table is still recorded). Results with it are post hoc unless fixed beforehand."""
     from chord.evaluation.run import KS, report_markdown, run_methods
     from chord.retrieval.base import RandomRetriever, retrieve_all
     from chord.retrieval.bm25 import BM25Retriever
@@ -1182,7 +1185,7 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
               "derender_join": derender_join or [], "query_runs": query_runs or [], "pool_dataset": pool_dataset,
               "join_parse": join_parse, "join_posthoc_rel": join_posthoc_rel,
               "join_vlm": list(join_vlm) if join_vlm else None, "hybrid_fallback": hybrid_fallback,
-              "hybrid_cascade": hybrid_cascade, "ranks_run": ranks_run}
+              "hybrid_cascade": hybrid_cascade, "ranks_run": ranks_run, "fixed_beta": fixed_beta}
     pool_q = pool_texts(data_root, ds, pool_dataset)
     create_run(data_root, out_rel, owner, params, ds.dataset_hash, exist_ok=overwrite)
 
@@ -1208,9 +1211,11 @@ def run_evaluate(data_root: DataRoot, dataset_rel: str, out_rel: str, retriever:
                     for d in (derender_join or []) if join_vlm]
         for model_rel, scorer in scorers:
             beta, table = tune_beta(dev_qs, dev_ranked, corpus, ds.store, scorer, k)
+            if fixed_beta is not None:
+                beta = fixed_beta
             learned[scorer.name] = (scorer, SelectionWeights(beta=beta))
             tuning[scorer.name] = {"model": model_rel, "beta_tuned_on_dev": beta,
-                                   "dev_strict_by_beta": table}
+                                   "dev_strict_by_beta": table, "fixed_beta": fixed_beta}
             print(f"{scorer.name}: beta={beta} chosen on dev {table}")
 
     by_split, report = {}, {"params": params, "dataset_hash": ds.dataset_hash,

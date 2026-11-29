@@ -65,8 +65,10 @@ def main() -> int:
     for name, v2, v3, ev, pre in BRIDGES:
         print(f"\n### {name}\n\n| Method | all | 2-chart | 3-chart |\n|---|---:|---:|---:|")
         res = {}
-        for tag, run in (("32B v2", v2), ("32B v3 (size-neutral)", v3), ("32B v4 (coverage rule)", v3.replace("_v3_", "_v4_"))):
-            rs = rows(runs / run / "test" / "eval" / f"{LLM}_rows.jsonl")
+        for tag, run, llm in (("32B v2", v2, LLM), ("32B v3 (size-neutral)", v3, LLM),
+                              ("32B v4 (coverage rule)", v3.replace("_v3_", "_v4_"), LLM),
+                              ("phi-4 v2 (sg032)", v2.replace("llm32b_v2_", "phi4_v2_"), "llm_listwise_phi-4")):
+            rs = rows(runs / run / "test" / "eval" / f"{llm}_rows.jsonl")
             if rs:
                 res[tag] = rs
                 print(line(tag, rs, rng))
@@ -83,7 +85,7 @@ def main() -> int:
             right3 = sum(r["strict_composable_success"] for r in rs if r["gold_size"] == 3 and r["selected_size"] == 3)
             print(f"\n{tag}: (gold size, selected size) {dict(sorted(sz.items()))}; 3-chart right when it named 3: "
                   f"{right3} / {sz[(3, 3)]}")
-        for tag in ("32B v3 (size-neutral)", "32B v4 (coverage rule)"):
+        for tag in ("32B v3 (size-neutral)", "32B v4 (coverage rule)", "phi-4 v2 (sg032)"):
             if tag not in res or not l3:
                 continue
             m, lo, hi = ci([r for r in res[tag] if r["gold_size"] == 3], rng)

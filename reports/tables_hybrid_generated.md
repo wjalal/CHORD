@@ -60,3 +60,9 @@
 | 32B reader: T4a B | 0.641 | 0.957 | 167 / 6 of 440 | image-only set, zero-shot | 0.352 | 0.722 | 0.965 | **0.987** (0.986–0.989) |
 | 32B reader: T4a B | 0.641 | 0.957 | 167 / 6 of 440 | pool-negative set, zero-shot | 0.243 | 0.743 | 0.958 | **0.986** (0.986–0.986) |
 | 32B reader: T4a B | 0.641 | 0.957 | 167 / 6 of 440 | pool-negative set, N = 2 | 0.471 | 0.940 | 0.964 | **0.986** (0.986–0.986) |
+| Frozen pipeline: clean v1 bridge | 0.922 | 0.942 | 16 / 12 of 206 | pool-negative set | 0.828 | 0.942 | 0.942 | **0.942** (0.942–0.942) |
+| Frozen pipeline: clean OWID bridge | 0.885 | 0.927 | 94 / 55 of 756 | pool-negative set | 0.857 | 0.923 | 0.931 | **0.931** (0.930–0.931) |
+| Frozen pipeline: T4a B | 0.641 | 0.957 | 167 / 6 of 440 | pool-negative set, zero-shot | 0.243 | 0.743 | 0.958 | **0.986** (0.986–0.986) |
+| T4a x paraphrase B, 7B reader | 0.120 | 0.605 | 416 / 179 of 440 | pool-negative set, zero-shot | 0.266 | 0.312 | 0.710 | **0.708** (0.618–0.827) |
+| T4a x paraphrase B, 32B reader | 0.120 | 0.911 | 416 / 50 of 440 | pool-negative set, zero-shot | 0.266 | 0.312 | 0.916 | **0.914** (0.909–0.918) |
+| Frozen pipeline: T4a x paraphrase B | 0.120 | 0.920 | 416 / 45 of 440 | pool-negative set, zero-shot | 0.266 | 0.312 | 0.925 | **0.923** (0.918–0.927) |

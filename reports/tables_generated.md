@@ -11,6 +11,7 @@ Rebuilt by `scripts/report_tables.py` from pinned run directories. Seeded rows a
 | LLM listwise, Qwen2.5-VL-7B, numbers only (v1) | 0.398 | 0.365 | 0.234 |
 | LLM listwise, Qwen2.5-VL-7B, reason + answer (v2) | 0.728 | 0.730 | 0.655 |
 | LLM listwise, Qwen2.5-VL-32B, reason + answer (v2) | 0.927 | 0.914 | 0.886 |
+| LLM listwise, phi-4 (text LLM), reason + answer (v2) | 0.956 | 0.921 | 0.906 |
 | Learned pair, so400m/512 (image only) | 0.896 ± 0.027 | 0.892 ± 0.020 | 0.610 ± 0.026 |
 | Learned pair, so400m/512 + OCR | 0.903 ± 0.026 | 0.886 ± 0.006 | 0.498 ± 0.019 |
 | Derender-then-join, DePlot tables | 0.976 | 0.985 | 0.993 |
@@ -26,6 +27,7 @@ Rebuilt by `scripts/report_tables.py` from pinned run directories. Seeded rows a
 | LLM listwise, 7B (v1) | 0.320 / 0.431 / 0.000 | 0.299 / 0.398 / 0.012 | 0.228 / 0.306 / 0.000 |
 | LLM listwise, 7B (v2) | 0.515 / 0.680 / 0.038 | 0.503 / 0.671 / 0.012 | 0.476 / 0.641 / 0.000 |
 | LLM listwise, 32B (v2) | 0.709 / 0.882 / 0.208 | 0.680 / 0.876 / 0.106 | 0.649 / 0.819 / 0.160 |
+| LLM listwise, phi-4 (v2) | 0.743 / 0.856 / 0.415 | 0.716 / 0.855 / 0.306 | 0.669 / 0.797 / 0.299 |
 | Learned set model v3 | 0.817 ± 0.015 / 0.869 / 0.667 | — | 0.833 ± 0.009 / 0.896 / 0.653 |
 | Learned set model v3 + pool negatives (top-40 pools) | 0.828 ± 0.030 / 0.869 / 0.711 | 0.821 ± 0.016 / 0.865 / 0.694 | 0.857 ± 0.013 / 0.906 / 0.715 |
 | Learned set model v3 + pool negatives (top-50 pools) | 0.803 ± 0.006 / 0.861 / 0.635 | 0.835 ± 0.006 / 0.874 / 0.722 | — |

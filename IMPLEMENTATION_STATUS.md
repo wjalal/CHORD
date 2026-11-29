@@ -650,6 +650,9 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
   0.03–0.14 even with 98.7% of needed cells within 5% (the 2% grade). Targeted − full is +0.02 to +0.03 at every n (CI includes 0),
   so the post-hoc series-count router is not supported.
   Stage B replication (lane DSB, `chartlake_lite_dense_bridge_n{2,4}`): 0.689 / 0.652 / 0.573; n2 − n8 +0.142 [+0.081, +0.204].
+- **Our renderer replicates the density effect** (sg032, lane RD, dev split, `tableqadev_*`): standardized LoRA means 0.810 /
+  0.662 / 0.468 / 0.372 for 2 / 4 / 8 / 12 countries (the pre-registered ordering holds). Gap questions pass 27–46% at n2 on this
+  renderer, so the 2% grade is a cap only for imprecise reading.
 - **`scripts/diagnose_extraction.py`** now handles OWID grapher render specs (no `chart_type`) and reports the share of all cells
   within 5% (`cells_within_tol`).
 - **`llm-select --prompt-version v3`** (`chord/selection/llm_rerank.py`): v2 with a size-neutral 2-or-3 rule. Post-hoc prompt
@@ -664,7 +667,7 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
   numbers and was miscalibrated; v4 is +0.035 over v2 on dev (report caveat).
 - **12 countries per chart** (lane BK, `chartlake_lite_dense_n12`): budget-bound. The 768-token table budget truncates 12 × 10
   tables, giving 648 / 952 empty LoRA answers (full-table 0.15, targeted 0.50). Lane BKT re-read it with 1,536 tokens
-  (`*_t1536`; prediction held): LoRA r42 0.481, r43 0.470 (lane BKT2), unadapted 0.455, 12 / 952 empty; targeted − full +0.017 [−0.007, +0.041].
+  (`*_t1536`; prediction held): LoRA r42 0.481, r43 0.470 (lane BKT2), r44 0.479 (lane BKT3, sg032), unadapted 0.455, 12 / 952 empty; targeted − full +0.017 [−0.007, +0.041].
 - **`SelectionRecord.predicted_alignment`** is filled at selection time from any scorer with `alignment_plan` (the join),
   in `select_evidence` and `select_set`, so the join, fallback and cascade records carry it. Test
   `test_selection_records_carry_the_join_alignment_plan_at_selection_time`.
@@ -674,3 +677,21 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
 - **Slides:** draft frames for the edge-case review and the dense track in `reports/slides/draft_sg035_frames.tex`; the teammate's
   `chord_overview.tex` is untouched.
 - Tests: 209 passed, 2 skipped at session start; 212 passed, 2 skipped after the three new tests (sg035, 2026-11-24).
+
+## Round 10 (2026-11-27, sg032 as sislam76, Slurm 2490089): selection across density, a second LLM reranker family
+
+- **n12 third seed** (lane BKT3): LoRA r44 at 1,536 tokens 0.479; three-seed n12 point 0.477.
+- **Our renderer replicates the density effect** (lane RD, dev split): see Round 9's entry.
+- **Selection across density** (lanes SD / SDE; `eval_dense_n{2,4,12}_rrf_k20`): under the frozen dev-tuned β the cascade scores
+  0.958 / 0.955 / 0.996 / 0.926 and the zero-shot learned pair 0.891 / 0.536 / 0.973 / 0.413 (n2 / n4 / n8 / n12). Pre-registered S1
+  fails at n12, S2 at n2 / n4 / n12, S3 holds. Post hoc (lane SDB, `--fixed-beta 2.0`, `_beta2`): cascade 0.996–1.000 everywhere,
+  learned 0.999 / 0.889 / 0.973 / 0.793. The dev split (our renderer) saturates and the tie rule picks low β.
+- **`evaluate --fixed-beta`** (`chord/jobs.py` `run_evaluate(fixed_beta=)`): one compatibility weight for every learned or join
+  scorer instead of dev tuning (diagnostic; the dev table is still recorded).
+- **`llm-select` text-only path** (`chord/selection/llm_rerank.py`): non-VL chat LLMs (e.g. `microsoft/phi-4`) with the same
+  prompts and parsing. Lane PH: phi-4 on the three bridges (original v2 prompt): 0.743 / 0.716 / 0.669, 3-chart 0.415 / 0.306 /
+  0.299. It beats Qwen-32B everywhere; the learned set models keep the 3-chart lead on every bridge.
+  Lane PHA (Stage A): phi-4 0.956 / 0.921 / 0.906, above Qwen-32B (0.927 / 0.914 / 0.886) and the learned pair models.
+  Lane PHB (real renderers): T4a B 0.652, house B 0.742, dense B 0.533 (3-chart 0.345 / 0.400 / 0.187); pairs 0.795 / 0.751 /
+  0.756. Beats Qwen-32B on 5 / 6 tracks and the zero-shot learned set models on the real-renderer bridges; the cascade stays best.
+

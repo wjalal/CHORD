@@ -117,9 +117,20 @@ class LLMListwiseSelector:
         self.model_id, self.revision = model_id, local.rstrip("/").split("/")[-1]
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
-        self.model = AutoModelForImageTextToText.from_pretrained(local, dtype=dtype).to(self.device).eval()
-        self.processor = AutoProcessor.from_pretrained(local)
-        self.processor.tokenizer.padding_side = "left"
+        self.text_only = "-VL-" not in model_id  # e.g. microsoft/phi-4 (sg032): a text chat LLM, same prompt and parsing
+        if self.text_only:
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+
+            self.model = AutoModelForCausalLM.from_pretrained(local, dtype=dtype).to(self.device).eval()
+            self.tok = AutoTokenizer.from_pretrained(local)
+            self.tok.padding_side = "left"
+            if self.tok.pad_token is None:
+                self.tok.pad_token = self.tok.eos_token
+        else:
+            self.model = AutoModelForImageTextToText.from_pretrained(local, dtype=dtype).to(self.device).eval()
+            self.processor = AutoProcessor.from_pretrained(local)
+            self.processor.tokenizer.padding_side = "left"
+            self.tok = self.processor.tokenizer
         self.version, self.max_new_tokens = version, MAX_NEW_TOKENS[version]
         self.name = f"llm_listwise_{model_id.split('/')[-1]}"
 
@@ -131,12 +142,15 @@ class LLMListwiseSelector:
                 "decoding": "greedy"}
 
     def _chat(self, prompt: str) -> str:
+        if self.text_only:
+            return self.tok.apply_chat_template([{"role": "user", "content": prompt}], add_generation_prompt=True,
+                                                tokenize=False)
         messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
         return self.processor.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
 
     def generate(self, prompts: list[str], batch_tokens: int = 32768) -> list[str]:
         """Greedy replies, batched by prompt length (longest first) under a token budget."""
-        tok = self.processor.tokenizer
+        tok = self.tok
         chats = [self._chat(p) for p in prompts]
         lens = [len(tok(c).input_ids) for c in chats]
         order = sorted(range(len(chats)), key=lambda i: -lens[i])
@@ -146,9 +160,16 @@ class LLMListwiseSelector:
             bs = max(1, batch_tokens // max(1, lens[order[i]]))
             idx = order[i:i + bs]
             with self.torch.inference_mode():
-                enc = self.processor(text=[chats[j] for j in idx], padding=True, return_tensors="pt").to(self.device)
-                gen = self.model.generate(**enc, max_new_tokens=self.max_new_tokens, do_sample=False)
-            texts = self.processor.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+                if self.text_only:
+                    enc = tok([chats[j] for j in idx], padding=True, return_tensors="pt",
+                              add_special_tokens=False).to(self.device)
+                    gen = self.model.generate(**enc, max_new_tokens=self.max_new_tokens, do_sample=False,
+                                              pad_token_id=tok.pad_token_id)
+                    texts = tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+                else:
+                    enc = self.processor(text=[chats[j] for j in idx], padding=True, return_tensors="pt").to(self.device)
+                    gen = self.model.generate(**enc, max_new_tokens=self.max_new_tokens, do_sample=False)
+                    texts = self.processor.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
             for j, t in zip(idx, texts):
                 out[j] = t.strip()
             i += bs

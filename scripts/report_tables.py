@@ -18,6 +18,7 @@ from pathlib import Path
 
 A = "bm25_visible_text_ocr_"
 LLM7, LLM32 = "llm_listwise_Qwen2.5-VL-7B-Instruct", "llm_listwise_Qwen2.5-VL-32B-Instruct"
+PHI4 = "llm_listwise_phi-4"  # text-only LLM, original v2 prompt (sg032)
 
 # Stage A: two-chart questions, B = 2, BM25+OCR top-20 pools. column -> {row: (run, method prefix)}
 STAGE_A_COLS = {
@@ -34,6 +35,7 @@ def stage_a_rows(tag: str, main: str, djoin: str, der: str) -> dict:
         "LLM listwise, Qwen2.5-VL-7B, numbers only (v1)": (f"llm7b_{tag}_k20", LLM7),
         "LLM listwise, Qwen2.5-VL-7B, reason + answer (v2)": (f"llm7b_v2_{tag}_k20", LLM7),
         "LLM listwise, Qwen2.5-VL-32B, reason + answer (v2)": (f"llm32b_v2_{tag}_k20", LLM32),
+        "LLM listwise, phi-4 (text LLM), reason + answer (v2)": (f"phi4_v2_{tag}_k20", PHI4),
         "Learned pair, so400m/512 (image only)": (main, f"{A}learned_pair_so400m_{tag}_s"),
         "Learned pair, so400m/512 + OCR": (main, f"{A}learned_pair_so400m_ocr_{tag}_s"),
         "Derender-then-join, DePlot tables": (djoin, f"{A}derender_join_deplot_{der}"),
@@ -61,6 +63,7 @@ def stage_b_rows(tag: str, k: int, v3: str | None, pool: str, djoin: str) -> dic
         "LLM listwise, 7B (v1)": (f"llm7b_{tag}_k{k}", LLM7),
         "LLM listwise, 7B (v2)": (f"llm7b_v2_{tag}_k{k}", LLM7),
         "LLM listwise, 32B (v2)": (f"llm32b_v2_{tag}_k{k}", LLM32),
+        "LLM listwise, phi-4 (v2)": (f"phi4_v2_{tag}_k{k}", PHI4),
         "Learned set model v3": (v3, f"learned_setcov_so400m_ocr_{tag}_s") if v3 else (None, None),
         "Learned set model v3 + pool negatives (top-40 pools)": (pool, pool_prefix),
         "Learned set model v3 + pool negatives (top-50 pools)": (pool, f"learned_setcovpool50_so400m_ocr_{tag}_s"),
