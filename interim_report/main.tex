@@ -1,0 +1,1716 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[letterpaper,margin=0.75in,columnsep=0.25in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+% newtx where available (Overleaf); Times via mathptmx otherwise (older TeX Live).
+\IfFileExists{newtxtext.sty}{\usepackage{newtxtext,newtxmath}}{\usepackage{mathptmx}}
+\usepackage{amsmath}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{colortbl}
+% [final] keeps images even when the editor compiles in draft/fast mode.
+\usepackage[final]{graphicx}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{pifont}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds,shapes.geometric}
+\usepackage{pgfplots}
+\usepgfplotslibrary{groupplots}
+\pgfplotsset{compat=1.16}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\graphicspath{{figures/}}
+
+\setlist{itemsep=1pt,topsep=2pt,parsep=0pt,leftmargin=1.1em}
+\captionsetup{font=small,labelfont=bf,skip=3pt}
+\setlength{\tabcolsep}{3.5pt}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+
+% Method-family colours, used in every figure.
+\definecolor{cRel}{HTML}{8C8C8C}   % relevance only
+\definecolor{cLLM}{HTML}{8E44AD}   % LLM reranker
+\definecolor{cLrn}{HTML}{1F77B4}   % learned compatibility
+\definecolor{cExt}{HTML}{E67E22}   % extraction / join
+\definecolor{cCas}{HTML}{2CA02C}   % cascade
+\definecolor{cOra}{HTML}{222222}   % oracle / ceiling
+\definecolor{cBad}{HTML}{C0392B}
+\definecolor{whyc}{HTML}{1F4E79}
+
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+\newcommand{\chord}{\textsc{Chord}}
+\newcommand{\lake}{ChartLake-Lite}
+\newcommand{\pmsd}[2]{#1\,{\scriptsize$\pm$#2}}
+\newcommand{\cmark}{\textcolor{cCas}{\ding{51}}}
+\newcommand{\xmark}{\textcolor{cBad}{\ding{55}}}
+\newcommand{\why}[1]{\par\smallskip\noindent{\color{whyc}\textbf{Why #1}}\enspace}
+\newcommand{\stg}[1]{\textcolor{whyc}{\textbf{#1}}}
+
+\title{\chord{}: Finding Charts That Work Together\\[2pt]
+\large Composable Multi-Chart Retrieval --- Interim Project Report}
+\author{Sachin Deb \qquad Wasif Jalal \qquad S M Nayeemul Islam \qquad Mohammad Dalwai\\[3pt]
+\small CSE 576 \quad\textbullet\quad November 2026 \quad\textbullet\quad Code: \url{https://github.com/wjalal/CHORD}}
+\date{}
+
+\begin{document}
+\makeatletter
+\twocolumn[{%
+\@maketitle\vspace{-1.6em}
+\begin{center}\begin{minipage}{0.92\textwidth}\small
+\textbf{Abstract.} Many questions over statistical reports can only be answered by combining two or three charts, yet chart retrieval scores each chart on its own. We study \emph{composable} multi-chart retrieval: returning a small set of charts that together support a question's computation (same entities, overlapping years, convertible units). We built \lake{}, a benchmark of chart lakes rendered from real World Bank and Our World in Data (OWID) tables with planted lookalike ``twin'' charts, in which every question is an executable program and every candidate set is checked by an oracle. Four stress tracks remove its easy assumptions: reworded questions, OWID's own chart images, an unseen renderer and dense charts. Across 1{,}001 logged runs, relevance-only selection finds a usable pair for 25\% of questions once twins exist; a learned compatibility model reaches 90\%, and learned set models solve 3-chart questions that a 32B LLM reranker rarely solves (71\% vs.\ 11--21\%). The main unexpected finding is that explicit extraction (derender each chart, read its schema, join) is a much stronger baseline than we planned for. The best system so far is a cascade that tries extraction first and falls back to the learned model; it reaches the retrieval ceiling on 10 of 12 test sets without labels from the test publisher. Answers are limited by chart reading, not selection: a LoRA table reader trained on rendered charts gave the largest answer gain (+5 to +13 points), while a 4.5$\times$ larger reader did not help.
+\end{minipage}\end{center}\vspace{0.8em}}]
+\thispagestyle{plain}
+\makeatother
+\addtocontents{toc}{\protect\setcounter{tocdepth}{1}}
+
+%=====================================================================
+\section{Introduction}
+\label{sec:intro}
+
+\begin{figure}[t]
+\centering\footnotesize
+\fbox{\parbox{0.95\columnwidth}{\textbf{Q:} Which was greater in Costa Rica in 2020: the female or the male unemployment rate? \hfill\textit{gold: female}}}\\[3pt]
+\setlength{\tabcolsep}{1.5pt}
+\begin{tabular}{@{}cc@{\hspace{5pt}}|@{\hspace{5pt}}cc@{}}
+\multicolumn{2}{c}{\textbf{Relevance top-2}\; \xmark} & \multicolumn{2}{c}{\textbf{Compatibility-aware}\; \cmark}\\
+\includegraphics[width=0.225\columnwidth,height=1.55cm]{twin_chart_type} &
+\includegraphics[width=0.225\columnwidth,height=1.55cm]{twin_time_slice} &
+\includegraphics[width=0.225\columnwidth,height=1.55cm]{twin_chart_type} &
+\includegraphics[width=0.225\columnwidth,height=1.55cm]{twin_unit_convert}\\
+female (bar) & male, \textbf{ends 2018} & female (bar) & male, \textbf{as fraction}\\
+\end{tabular}
+\caption{A real failure from our test set. Both selections are on topic, but only the right one can be \emph{joined}: the male chart picked by relevance stops at 2018. The valid pair uses a unit-converted twin (13\%$\to$0.13), so ``avoid lookalikes'' is not the fix; the set has to be checked against the question.}
+\label{fig:teaser}
+\end{figure}
+
+When the female and male unemployment rates of Costa Rica are plotted in separate charts, no single chart answers the question in Figure~\ref{fig:teaser}. A standard retriever scores each chart against the question and keeps the top two, and in our data this often returns two on-topic charts that cannot be combined. We separate three properties that retrieval usually conflates: a set is \textbf{relevant} if each chart is on topic, \textbf{composable} if the charts line up for this question's entities, years and units, and \textbf{answerable} if a reader extracts the right answer from it. \chord{} targets composability.
+
+Multi-chart QA benchmarks~\citep{zhu2025multichartqa,masry2025chartqapro} hand the gold charts to the model, and chart and visual-document retrievers~\citep{faysse2025colpali,cho2024m3docrag,chartfinder2025} rank charts one at a time. Join-aware table retrieval~\citep{chen2024jar,chen2025arm} reasons about compatibility, but over text schemas; a chart's schema is only in its pixels. Our proposal asked five questions: \textbf{RQ1} how large is the relevant-vs-composable gap when lookalikes exist; \textbf{RQ2} does training on rendered charts transfer to real charts; \textbf{RQ3} do set-level models beat pair models; \textbf{RQ4} does a reward from executed answers help; \textbf{RQ5} what is the accuracy per unit of compute.
+
+\paragraph{Progress since the proposal.}
+(1)~\lake{}: program-checked chart lakes from real WDI and OWID tables with seven twin families, lineage-disjoint splits and four stress tracks (\S\ref{sec:s1}).
+(2)~A full pipeline: OCR and visual retrieval, learned pair and set compatibility, three extraction baselines, an LLM reranker, a cascade, and derender-then-execute readers (\S\ref{sec:method}).
+(3)~Evidence from 1{,}001 runs on 16 test sets. Twins break relevance (RQ1), set models are needed for 3-chart questions (RQ3), and extraction is strong, which changed our claim from ``learned wins'' to ``learned and extracted signals are complementary'' (\S\ref{sec:results}).
+
+%=====================================================================
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Chart QA and derendering.} ChartQA, PlotQA, MultiChartQA and ChartQAPro~\citep{masry2022chartqa,methani2020plotqa,zhu2025multichartqa,masry2025chartqapro} evaluate reasoning \emph{given} the charts. DePlot, MatCha and UniChart~\citep{liu2023deplot,liu2023matcha,masry2023unichart} turn a chart into a table; we use this as a baseline and inside our reader. \textbf{Chart and visual-document retrieval.} CRBench~\citep{chartfinder2025} pairs each query with a single target chart; Chart-MRAG Bench~\citep{yang2025chartmrag}, ColPali/ColQwen~\citep{faysse2025colpali}, M3DocRAG~\citep{cho2024m3docrag}, VisDoM~\citep{suri2025visdom} and WikiMixQA~\citep{foroutan2025wikimixqa} retrieve pages or charts as independent units. None of them asks whether the retrieved charts can be joined. \textbf{Compositional retrieval.} Join-aware multi-table retrieval~\citep{chen2024jar,chen2025arm} and multi-hop dense retrieval~\citep{xiong2021mdr} select interdependent evidence, from text schemas or by sequential hops. We need the schema to be read from pixels, and set validity is decided by execution. \textbf{LLM rerankers}~\citep{sun2023rankgpt} are our zero-training rival. \textbf{Counterfactual data.} Our twins follow contrast sets and counterfactual augmentation~\citep{gardner2020contrast,kaushik2020counterfactual}: minimal edits that flip the label.
+
+%=====================================================================
+\section{Progress and Implementation}
+\label{sec:method}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  box/.style={draw=#1!75!black,fill=#1!6,rounded corners=3pt,align=left,inner sep=3.5pt,anchor=north west,minimum height=3.02cm},
+  cbox/.style={draw=#1!75!black,fill=white,rounded corners=2pt,align=center,inner sep=2pt,text width=2.45cm,minimum height=0.58cm},
+  arr/.style={-{Stealth[length=4.5pt]},thick,black!65},
+  lane/.style={font=\scriptsize\itshape,text=black!55}]
+% S1
+\node[box=cOra,text width=2.85cm] (s1) at (0,0) {\stg{S1\; \lake{}}\\[1pt]
+real WDI / OWID tables\\
+$\to$ lineage-group split first\\
+$\to$ render (ours, OWID, house)\\
+$\to$ 7 twin facets per chart\\
+$\to$ program-first questions\\
+$\to$ oracle labels every set};
+% S2
+\node[box=cLrn,text width=2.95cm] (s2) at ($(s1.north east)+(0.32,0)$) {\stg{S2\; Per-chart features}\\[1pt]
+OCR: Qwen2.5-VL-3B\\
+image: SigLIP2-so400m/512\\
+late-interaction: ColQwen2\\
+table: Qwen2.5-VL-7B + LoRA\\
+schema: 32B VLM + LoRA y-axis\\
+\textit{computed once, cached}};
+% S3
+\node[box=cRel,text width=2.55cm] (s3) at ($(s2.north east)+(0.32,0)$) {\stg{S3\; Candidate pool}\\[1pt]
+BM25 over title,\\caption and OCR text\\
+$\oplus$ ColQwen2 ranks\\(reciprocal-rank fusion)\\
+$\to$ top-$k$ pool\\($k$=20 pairs; 40--80 sets)};
+% S4 cascade (inner boxes)
+\node[cbox=cExt] (c1) at ($(s3.north east)+(1.82,-0.62)$) {\textbf{1} Rule join\\(tables + OCR rules)};
+\node[cbox=cExt,below=0.26cm of c1] (c2) {\textbf{2} VLM-schema join\\(reads schema from pixels)};
+\node[cbox=cLrn,below=0.26cm of c2] (c3) {\textbf{3} Learned pair / set\\compatibility model};
+\node[circle,draw=cCas!80!black,fill=cCas!12,inner sep=1pt,right=0.42cm of c2] (out) {$S$};
+\draw[arr] (c1) -- node[right,font=\tiny]{abstain} (c2);
+\draw[arr] (c2) -- node[right,font=\tiny]{abstain} (c3);
+\draw[arr,cCas!70!black] (c1.east) -| (out.north);
+\draw[arr,cCas!70!black] (c2.east) -- (out.west);
+\draw[arr,cCas!70!black] (c3.east) -| (out.south);
+\node[anchor=south west,inner sep=1pt] (h4) at ($(c1.north west)+(-0.1,0.1)$) {\stg{S4\; Composable set (cascade)}};
+\begin{scope}[on background layer]
+\node[draw=cCas!75!black,fill=cCas!6,rounded corners=3pt,fit=(h4)(c1)(c3)(out),inner sep=3pt] (s4) {};
+\end{scope}
+% S5
+\node[box=cLLM,text width=2.55cm] (s5) at ($(s4.north east)+(0.32,0)$) {\stg{S5\; Answer reader}\\[1pt]
+LLM parses operation\\and years\\
+derender selected charts\\(LoRA 7B tables)\\
+union by role\\
+$\to$ execute program\\
+$\to$ answer};
+% arrows between stages
+\draw[arr] (s1.east|-c2) -- (s2.west|-c2);
+\draw[arr] (s2.east|-c2) -- (s3.west|-c2);
+\draw[arr] (s3.east|-c2) -- (s4.west|-c2);
+\draw[arr] (s4.east|-c2) -- (s5.west|-c2);
+% lanes
+\draw[black!30,dashed] ($(s2.north east)+(0.16,0.25)$) -- ($(s2.south east)+(0.16,-0.05)$);
+\node[lane,anchor=south] at ($(s1.north east)+(0.16,0.02)$) {offline: once per chart};
+\node[lane,anchor=south] at ($(s4.north)+(0,0.02)$) {online: per question};
+% S6 bar
+\node[draw=black!50,fill=black!3,rounded corners=3pt,align=center,anchor=north west,text width=17.05cm,inner sep=3pt] (s6) at ($(s1.west |- s4.south)+(0,-0.3)$) {\stg{S6\; Evaluation.} The oracle executes the question's program on the rows each selected set displays: \textbf{strict success} (any valid set counts, not only gold IDs) $\cdot$ pool ceiling $\cdot$ oracle selector $\cdot$ Composable Recall@$k$ $\cdot$ Alignment-F1 $\cdot$ answer accuracy $\cdot$ cost. Learned models: seeds 42/43/44; 95\% CIs by bootstrap over lineage groups; decision rules fixed before each new track.};
+\draw[arr,densely dashed,black!45] (s4.south -| out) -- (s6.north -| out);
+\draw[arr,densely dashed,black!45] (s5.south) -- (s6.north -| s5);
+\end{tikzpicture}
+\caption{The \chord{} pipeline. S1--S2 run once per chart and are cached; S3--S5 run per question. S4 is a cascade: each stage hands a question on only when it finds no valid set (its join score is 0). Every model in S2--S5 is trained, if at all, on our rendered charts only; no stage ever sees provenance, tables or render specs of the charts it scores.}
+\label{fig:pipeline}
+\end{figure*}
+
+\textbf{Task.} A question $q$ comes with a hidden program $P_q$ (for example, $\max(a,b)$ over the female and male rate of one country in one year). Given a chart lake $C$, a system retrieves a pool $R_k(q)\subset C$ and returns a set $S\subseteq R_k(q)$ with $|S|\in\{2,3\}$. The set is \emph{valid} if executing $P_q$ on the rows its charts display gives the gold answer. Figure~\ref{fig:pipeline} shows the stages. For each design choice below we state \emph{why}, backed by a citation or by our own measurement (detailed tables are in the appendix).
+
+%---------------------------------------------------------------------
+\subsection{S1: \lake{}, rendered charts with executable labels}
+\label{sec:s1}
+
+\begin{figure*}[t]
+\centering\scriptsize
+\setlength{\tabcolsep}{2pt}
+\begin{tikzpicture}[font=\scriptsize,st/.style={draw=black!45,fill=black!3,rounded corners=2pt,inner sep=2pt,align=center,minimum height=0.5cm},arr/.style={-{Stealth[length=4pt]},thick,black!60}]
+\node[st] (a) {real table rows\\(WDI / OWID snapshot)};
+\node[st,right=0.35cm of a] (b) {lineage group\\$\to$ train/dev/test};
+\node[st,right=0.35cm of b] (c) {render original\\+ private provenance};
+\node[st,right=0.35cm of c] (d) {7 single-facet\\twins per chart};
+\node[st,right=0.35cm of d] (e) {program-first question\\(answer from rows)};
+\node[st,right=0.35cm of e] (f) {oracle: valid / invalid\\per (question, set)};
+\foreach \x/\y in {a/b,b/c,c/d,d/e,e/f} \draw[arr] (\x) -- (\y);
+\end{tikzpicture}\\[3pt]
+\begin{tabular}{@{}ccccc@{}}
+\includegraphics[width=0.188\textwidth,height=2.15cm]{twin_female_original} &
+\includegraphics[width=0.188\textwidth,height=2.15cm]{twin_log_display} &
+\includegraphics[width=0.188\textwidth,height=2.15cm]{twin_measure_swap} &
+\includegraphics[width=0.188\textwidth,height=2.15cm]{twin_unit_convert} &
+\includegraphics[width=0.188\textwidth,height=2.15cm]{twin_index_normalize}\\
+\cmark\ female, original & \cmark\ female, log axis & \xmark\ measure swap (total) & \cmark\ male, unit (fraction) & \xmark\ male, index 2016\,=\,100\\[2pt]
+\includegraphics[width=0.188\textwidth,height=2.15cm]{twin_time_slice} &
+\includegraphics[width=0.188\textwidth,height=2.15cm]{twin_entity_drop} &
+\includegraphics[width=0.188\textwidth,height=2.15cm]{twin_chart_type} &
+\includegraphics[width=0.188\textwidth,height=2.15cm]{owid_male_original} &
+\includegraphics[width=0.188\textwidth,height=2.15cm]{owid_male_change}\\
+\xmark\ male, time slice (to 2018) & \xmark\ male, entity drop (no Costa Rica) & \cmark\ female, chart type (bar) & T4a: OWID's own render & T4a: OWID ``Change in'' twin\\
+\end{tabular}
+\caption{S1. \emph{Top:} how a labelled lake is built. \emph{Bottom:} one lineage group of our renderer, with each twin marked valid (\cmark) or invalid (\xmark) \emph{for the question of Figure~\ref{fig:teaser}}. Validity is decided per question by the oracle: the index twin is invalid for this level comparison but valid for a relative-growth question. Right column: the T4a track uses OWID's own exported images, whose relative twin is titled ``Change in\ldots'' with ``+N\%'' ticks.}
+\label{fig:s1}
+\end{figure*}
+
+Source rows come from pinned, hash-verified snapshots of World Bank WDI~\citep{worldbank2026wdi} and OWID~\citep{owid2026grapher}. Countries are grouped into disjoint \emph{lineage groups} (three countries each) that are assigned to train/dev/test \emph{before} any chart exists. A deterministic Matplotlib~\citep{hunter2007matplotlib} renderer draws each original chart with randomized style and rejects illegible renders. It then draws single-facet \textbf{twins}: time slice, entity drop or split, index normalization, unit change, measure swap, log axis and chart type (Figure~\ref{fig:s1}). Questions are generated \emph{program-first} (aligned comparison, difference/ratio, trend) over 1--3 countries. The answer is computed from rows and the text is written last; tied or rounding-sensitive questions are rejected (84 on WDI~v1). The exact displayed table of every chart is kept as \emph{private} provenance; public records raise an error if model code reads a private field. Table~\ref{tab:datasets} lists the test sets.
+
+\why{render our own charts?} No public corpus labels which charts can be combined, and multi-chart QA sets supply the gold charts~\citep{zhu2025multichartqa,masry2025chartqapro}. Rendering from real tables keeps exact provenance, so validity is \emph{computed} rather than annotated, which is the same reason CRBench renders from tables~\citep{chartfinder2025}. Real WDI/OWID values keep realistic ranges and gaps.
+
+\why{lineage-group splits?} Train--test overlap inflates QA scores~\citep{lewis2021overlap}, and we measured the same effect. When training pools accidentally held test-split charts (as negatives only), the v1-bridge set model scored 0.832; after restricting pools to the question's own split it scored 0.814 (v2: 0.817$\to$0.798). Those runs are kept as \texttt{*\_xsplitneg} and never cited.
+
+\why{twins?} Minimal edits that flip a label teach a decision boundary~\citep{gardner2020contrast,kaushik2020counterfactual}. Our ablation confirms it: the same model trained without twin negatives scores 0.248 on WDI~v1, exactly top-2 relevance, against 0.903 with them (on WDI~v0, pair AUPRC 0.30 vs.\ 0.90; App.~\ref{app:v0}).
+
+\why{validity per question, not per twin?} The same twin is valid for one question and invalid for another. Of the 18{,}984 twin pairs labelled in WDI~v1, 5{,}057 (27\%) are \emph{valid} for their question; the valid pair in Figure~\ref{fig:teaser} uses a unit twin. A ``remove the twins'' filter would therefore fail.
+
+\why{four stress tracks?} The extraction baseline (S4) relies on template wording, our renderer's markers, OCR-legible titles and accurate tables. Each track removes one of these. \textbf{T1} rewords every test question with Phi-4~\citep{abdin2024phi4}, a model family different from our Qwen parsers, so no model scores its own wording. \textbf{T4a} uses OWID's own grapher images: their URL parameters reproduce each twin and the chart's CSV gives exact ground truth. The \textbf{house} renderer uses conventions no rule was written for. The \textbf{dense} track has 8 countries $\times$ 10 years per chart (80 values, against 15 elsewhere). A FRED track was dropped because its \texttt{robots.txt} disallows chart images.
+
+\begin{table}[t]
+\centering\footnotesize
+\caption{Test sets (\S\ref{app:data} gives every split). Charts include twins; ``3-ch.'' is the number of 3-chart test questions. T1 rewrites the questions of every row except WDI~v0; T4a, house and dense have pair and bridge versions.}
+\label{tab:datasets}
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}lrrrrl@{}}
+\toprule
+Test set & Charts & Lin. & Test $q$ & 3-ch. & Removes \\
+\midrule
+WDI v0 & 360 & 40 & 66 & -- & first proof \\
+WDI v1 & 1{,}080 & 120 & 206 & -- & 3 families \\
+Unemp.\ (+style) & 1{,}080 & 120 & 455 & -- & unseen topic \\
+OWID publisher & 1{,}600 & 185 & 756 & -- & other publisher \\
+v1 / v2 bridge & 960/1{,}568 & 120/196 & 206/334 & 53/85 & 3-chart sets \\
+OWID bridge & 1{,}415 & 185 & 756 & 194 & both \\
+T4a OWID grapher & 1{,}072/992 & 128 & 440 & 113 & real renderer \\
+House renderer & 1{,}080/960 & 120 & 365 & 95 & unseen style \\
+Dense (8$\times$10) & 600/560 & 72 & 679 & 75 & crowded charts \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%---------------------------------------------------------------------
+\subsection{S2: per-chart features, computed once}
+\label{sec:s2}
+Every chart is processed offline (A100 costs per chart in parentheses): OCR by Qwen2.5-VL-3B~\citep{bai2025qwen25vl} (0.53\,s), a frozen SigLIP2-so400m/512 embedding~\citep{tschannen2025siglip2} (0.044\,s), a table by Qwen2.5-VL-7B (0.78\,s; DePlot~\citep{liu2023deplot} 0.60\,s), and a schema (role, measure, levels or changes, years) read by a VLM.
+
+\why{a VLM for OCR?} A CPU OCR engine found the role word on 21/26 sampled WDI charts (VLM 26/26) and the country names on 62/72 (VLM 68/72), and it was slower (3.3 vs.\ 0.53\,s per chart). The role word is what the join and the coverage features key on.
+
+\why{a large, frozen encoder?} Capacity and resolution matter: pair AUPRC rises from 0.512 (SigLIP2-B/256) to 0.901 (so400m/512), and unseen-topic success from 0.531 to 0.886. Freezing matters more. Fine-tuning the last four layers on our charts helped on our renderer (OWID publisher holdout 0.610$\to$0.781) but collapsed on OWID's own images (T4a 0.925$\to$0.429, and 0.200 with a facet loss; App.~\ref{app:t4a}).
+
+\why{LoRA-trained readers?} Frozen VLMs read OWID's ``Change in'' charts (48/48) but miss our renderer's index axes (7B: 35/120; 32B: 23/120), because the prompt asks ``levels or changes'' and an index looks like a level. A rank-16 LoRA~\citep{hu2022lora} on 612 rendered charts (7 minutes) reads 120/120 of our index axes with no false positives. We combine the 32B reader's role, measure and years with the LoRA's y-axis answer. The same recipe on 611 charts trains the table reader (S5).
+
+%---------------------------------------------------------------------
+\subsection{S3: candidate retrieval}
+\label{sec:s3}
+Each question retrieves a top-$k$ pool by BM25~\citep{robertson2009bm25} over each chart's visible title, caption and OCR text, fused with frozen ColQwen2~\citep{faysse2025colpali} late-interaction ranks by reciprocal rank fusion~\citep{cormack2009rrf} ($k_0{=}60$). All selectors see identical pools.
+
+\why{OCR text in the index?} With the visible title and caption alone, a valid pair is in the top-20 pool for only 59.1\% of WDI~v0 questions; adding OCR text raises this to 100\%. Frozen SigLIP2 text-to-image retrieval is at chance (gold recall@10 of 0.00--0.05, against 0.028 for random) because its text tower cannot link a country name to small legend text. Training a dense retriever left the test pool ceiling at 0.058 (App.~\ref{app:bridge}).
+
+\why{fuse a visual retriever?} BM25 is lexical, so it fails when the words change. Under rewording it loses every valid pair for 29\% of WDI questions (ceiling 1.000$\to$0.714), and on the house renderer the ceiling is 0.79. Fusing ColQwen2 restores 1.000 on T1-WDI, 0.956 on the T1 v1 bridge (from 0.733) and 0.975 on the house track. Fusion beat ColQwen2 alone on dev (pool ceiling 1.000/0.995 vs.\ 0.980/0.995).
+
+\why{deeper pools for sets?} 3-chart sets need two \emph{partial} charts that each name fewer countries, so BM25 ranks them low. The oracle's 3-chart ceiling on the v1 bridge is 0.434 at $k{=}20$, 0.849 at $k{=}50$ and 0.887 at $k{=}80$, after which it stops rising. We use $k{=}50$ (v1), 80 (v2) and 40 (OWID).
+
+%---------------------------------------------------------------------
+\subsection{S4: selecting a composable set}
+\label{sec:s4}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize,
+  inp/.style={draw=black!45,fill=black!3,rounded corners=1.5pt,inner sep=2pt,align=center,minimum height=0.45cm},
+  op/.style={draw=cLrn!80!black,fill=cLrn!8,rounded corners=1.5pt,inner sep=2.5pt,align=center,minimum height=0.5cm},
+  arr/.style={-{Stealth[length=3.5pt]},semithick,black!65}]
+% (a) pair model
+\node[font=\scriptsize\bfseries,anchor=west] at (-0.2,0.55) {(a) Pair model};
+\node[inp] (a) at (0,0) {$a$}; \node[inp,right=0.1cm of a] (b) {$b$};
+\node[inp,right=0.1cm of b] (q) {$q$}; \node[inp,right=0.1cm of q] (o) {op};
+\node[inp,right=0.1cm of o] (t) {OCR$_{a,b}$};
+\node[op,right=0.35cm of t] (f) {$[a,b,|a{-}b|,a{\odot}b,q,\mathrm{op}]$\\MLP 256--256};
+\node[op,fill=cLrn!18,right=0.3cm of f] (p) {$P(\text{compat})$};
+\draw[arr] (t) -- (f); \draw[arr] (f) -- (p);
+\node[align=left,anchor=north west,text width=7.9cm] at (-0.2,-0.35) {Exact search over all pairs in the pool:
+$\arg\max_{i,j}\ \alpha(r_i{+}r_j)+\beta\,P(\text{compat}_{ij})-\gamma\,\mathrm{red}_{ij}$, $\beta$ tuned on dev.};
+% (b) set model
+\node[font=\scriptsize\bfseries,anchor=west] at (-0.2,-1.15) {(b) Set model};
+\node[inp] (qt) at (0.1,-1.75) {$q$+op};
+\node[inp,right=0.12cm of qt] (x1) {chart$_1$};
+\node[inp,right=0.12cm of x1] (x2) {chart$_2$};
+\node[inp,right=0.12cm of x2] (x3) {chart$_3$};
+\node[op,right=0.35cm of x3] (tr) {transformer encoder\\2 layers, 4 heads, $d{=}256$\\(no positions: order-free)};
+\node[op,fill=cLrn!18,right=0.3cm of tr] (ps) {$P(S\ \text{valid})$};
+\draw[arr] (x3) -- (tr); \draw[arr] (tr) -- (ps);
+\node[align=left,anchor=north west,text width=7.9cm] at (-0.2,-2.25) {Chart token $=$ image emb.\ $\oplus$ OCR-text emb.\ $\oplus$ 9 \emph{coverage} features (which question countries the OCR lists; female/male/total cue). All 2- and 3-subsets of the pool are scored, so the model also picks the set size. Training negatives are drawn from real retrieval pools.};
+\end{tikzpicture}
+\caption{S4 learned models. Both see only public inputs: frozen image embeddings, OCR text and the question.}
+\label{fig:models}
+\end{figure}
+
+\textbf{Learned pair model.} An MLP scores the feature vector in Figure~\ref{fig:models}a, the standard pair encoding of~\citet{conneau2017infersent}, built from frozen SigLIP2 embeddings, the question embedding and the operation parsed from the question. It is trained with binary cross-entropy on oracle pair labels, with twins as hard negatives~\citep{karpukhin2020dpr}. The selector maximizes an MMR-style~\citep{carbonell1998mmr} trade-off between relevance and compatibility.
+
+\why{learned compatibility?} Relevance cannot see alignment: with twins present, top-2 relevance falls from 0.803 to 0.288, while the learned model stays within 8 points of the oracle (\S\ref{sec:rq1}).
+
+\textbf{Learned set model.} A permutation-invariant transformer~\citep{lee2019settransformer,zaheer2017deepsets} reads a question token and one token per chart (Figure~\ref{fig:models}b).
+
+\why{sets and not pairs?} On a 3-chart question, each partial chart misses a country and the two partial male charts look like a duplicate measure, so every \emph{pair} is invalid by construction. The best pair model scores 0.000 on these questions.
+\why{coverage features?} Without them, the set model's 3-chart success was 0.189 (set AUPRC 0.51--0.55); with them it is 0.415, at a ceiling of 0.434 (AUPRC 0.88--0.90).
+\why{pool negatives?} Training sets originally came from within one lineage, while test pools hold cross-lineage distractors. Drawing negatives from real pools gave $+$0.024 overall and $+$0.06 on 3-chart questions on the OWID bridge.
+
+\textbf{Extraction baselines.} The \emph{rule join} converts every chart to a table, reads its role, measure and index marker from the OCR'd title, and accepts a set when roles, countries and years are all covered. The \emph{parsed join} replaces the rules that read the question with a frozen 7B LLM parser. The \emph{VLM-schema join} reads each chart's schema from its pixels with one prompt that was chosen on training charts. All three output a join score that is 0 when nothing is joinable.
+\why{build them?} The proposal named derender-then-join~\citep{liu2023deplot,chen2024jar} as the key structural rival. It turned out to solve the clean benchmark (1.000 on WDI~v1), so it became the reference to beat.
+\why{an LLM question parser?} The rules key on template words: on T1 the rule join falls from 1.000 to 0.359, and the parser restores it to 0.709 (pool ceiling 0.714).
+\why{a VLM schema reader?} The rules also key on our renderer's markers. On T4a the frozen parsed join scores 0.373 because OWID marks relative charts with ``Change in'', not ``index''. The VLM reads the y-axis instead (7B: 0.784; 32B: 0.927) with no OWID-specific rule.
+
+\textbf{LLM reranker.} Qwen2.5-VL 7B/32B, used as a text model, reads every candidate's OCR text, reasons, and names the set (RankGPT-style~\citep{sun2023rankgpt}; 1{,}024 new tokens, no training). This is the zero-training rival, at 10--19\,s per question.
+
+\textbf{Cascade.} Rule join $\to$ VLM-schema join $\to$ learned model, each stage passing a question on only when its score is 0 (abstention, as in selective prediction~\citep{geifman2017selective} and classifier cascades~\citep{viola2001cascade}). It has no tuned parameters.
+\why{a cascade?} The components fail on different questions. On T4a bridges the 7B VLM join abstains on 92/440 questions, and the zero-shot set model, which scores only 0.243 alone, is right on most of them: together 0.864, against 0.798 for the join alone. Each two-stage hybrid loses 0.10--0.20 on some track, while the cascade is never more than 0.02 below the better one (App.~\ref{app:cascade}).
+\why{abstention as the gate?} A fallback can only help a stage that knows when it fails. The frozen parsed join abstains on just 6--8 of 440 T4a questions, so a fallback lifts it only from 0.373 to 0.386.
+
+%---------------------------------------------------------------------
+\subsection{S5: answer reader}
+\label{sec:s5}
+We answer by \emph{derender-then-execute}: an LLM parses the question's operation and years, each selected chart is converted to a table by the LoRA 7B reader, tables of the same role are merged, and the program is executed, as in program-of-thought reasoning~\citep{chen2023pot}.
+\why{not ask a VLM directly?} With gold evidence, Qwen2.5-VL-7B answering from the images is near chance (0.477, where chance is 0.50 on two-way questions). The same model used as a table reader answers 0.701 of the same questions.
+\why{LoRA rather than a bigger reader?} A 4.5$\times$ larger reader (32B) was \emph{worse} (gold evidence 0.718$\to$0.665), and a precision prompt or 2$\times$ upscaling did not change how many charts were read correctly (0.50 and 0.48, against 0.49). The LoRA reader raised the share of cells read within 5\% from 0.798 to 0.921.
+\why{an LLM answer parse?} The reader's wording patterns misread 75/206 reworded WDI questions. A frozen 7B parser, checked on dev before test, gets the operation right on all of them (full program 0.985).
+
+%---------------------------------------------------------------------
+\subsection{S6: evaluation protocol}
+\label{sec:s6}
+The main metric is \textbf{strict success}: the oracle confirms that the selected set reproduces the gold answer. Any valid set counts, not only the gold IDs. We also report the \textbf{pool ceiling} (some valid set is in the pool), the \textbf{oracle selector}, \textbf{Composable Recall@$k$} (a reference set is in the top $k$ and accepted, and every twin-corrupted copy is rejected), \textbf{Alignment-F1} of the join's cell plan, \textbf{answer accuracy}, AUPRC and cost.
+\why{count alternate sets?} Matching gold IDs would penalize the 27\% of twin pairs that are valid.
+\why{Composable Recall?} Ordinary Recall@20 stays at 0.924 as twins are added, while relevance-only Composable Recall falls from 0.848 to 0.015. Only the latter sees the failure.
+\why{a lineage bootstrap?} Errors cluster: all 8 failures of one v0 model fall in a single lineage group. We therefore resample lineage groups~\citep{efron1993bootstrap}, report the mean over seeds 42/43/44, and fix a decision rule before building each new track.
+
+%---------------------------------------------------------------------
+\subsection{Changes from the proposal, and why}
+\label{sec:changes}
+\begin{table}[t]
+\centering\footnotesize
+\caption{Significant changes from the proposal. Every change is backed by a measurement in this report.}
+\label{tab:changes}
+\begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}p{2.15cm}>{\raggedright\arraybackslash}p{2.0cm}X@{}}
+\toprule
+Proposal & Now & Why \\
+\midrule
+Fine-tune the encoder with a facet loss & Frozen SigLIP2 & Fine-tuning collapses on OWID's own images (0.925$\to$0.429; 0.200 with the facet loss) \\
+Dense visual first-stage retrieval & BM25 over OCR, fused with ColQwen2 & Frozen SigLIP2 retrieval is at chance; a trained dense retriever reached a test ceiling of 0.058 \\
+Learned virtual schema (5 facet slots) & LoRA schema reader + linear heads & LoRA reads 120/120 index axes with 7 minutes of training; end-to-end slots hurt transfer \\
+Learned model as \emph{the} method & Cascade with learned fallback & Derender-then-join solves the clean benchmark (1.000), so learned compatibility is most useful where extraction abstains \\
+Clean synthetic test only & + T1, T4a, house, dense tracks & Needed to test where extraction breaks (decision rules fixed before each track) \\
+FRED as a second real publisher & Dropped & \texttt{robots.txt} disallows chart images \\
+Reward training (Stage C) as a key gain & Built; negative & GRPO: 0.828$\to$0.819 (v1 bridge) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Table~\ref{tab:changes} lists the significant changes. The largest one is in framing. We proposed that learned compatibility would beat extraction. The strong extraction baseline we built to test that claim changed it: learned and extracted signals are \emph{complementary}, and the decisive test moved to charts the rules were never written for.
+
+%=====================================================================
+\section{Intermediate Results}
+\label{sec:results}
+We present results in order of priority: (P1) the composability gap, (P2) the system across every test set, (P3) 3-chart sets, (P4) real charts and the cost of adaptation, (P5) answer accuracy, and (P6) negative results. Everything else is in the appendix.
+
+%---------------------------------------------------------------------
+\subsection{P1 --- RQ1: relevance collapses when lookalikes exist}
+\label{sec:rq1}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1,horizontal sep=0.9cm},
+  width=0.6\columnwidth,height=3.7cm,
+  xtick={0,25,50,100},xticklabels={0,.25,.5,1},
+  ymin=0,ymax=1.05,ytick={0,0.25,0.5,0.75,1},
+  tick label style={font=\scriptsize},label style={font=\scriptsize},title style={font=\scriptsize\bfseries,yshift=-4pt},
+  xlabel={twin density},grid=major,grid style={black!8}]
+\nextgroupplot[title={Strict success},legend to name=rqonelegend,legend columns=3,legend style={font=\scriptsize,draw=none,column sep=4pt}]
+\addplot[cOra,dashed,thick,mark=*,mark size=1.2pt] coordinates {(0,0.848)(25,1)(50,1)(100,1)};
+\addplot[cLrn,very thick,mark=square*,mark size=1.3pt] coordinates {(0,0.833)(25,0.970)(50,0.970)(100,0.924)};
+\addplot[cExt,thick,mark=triangle*,mark size=1.6pt] coordinates {(0,0.818)(25,0.803)(50,0.485)(100,0.227)};
+\addplot[cRel,very thick,mark=diamond*,mark size=1.6pt] coordinates {(0,0.803)(25,0.606)(50,0.303)(100,0.288)};
+\addplot[black!45,thin,dotted] coordinates {(0,-1)(1,-1)};
+\legend{Oracle,Learned pair,MMR diversity,Relevance top-2,Recall@20}
+\nextgroupplot[title={Composable Recall@20}]
+\addplot[cOra,dashed,thick,mark=*,mark size=1.2pt] coordinates {(0,0.848)(25,1)(50,1)(100,1)};
+\addplot[cLrn,very thick,mark=square*,mark size=1.3pt] coordinates {(0,0.657)(25,0.919)(50,0.909)(100,0.944)};
+\addplot[cRel,very thick,mark=diamond*,mark size=1.6pt] coordinates {(0,0.848)(25,0.652)(50,0.167)(100,0.015)};
+\addplot[black!55,thick,dotted] coordinates {(0,0.924)(100,0.924)};
+\end{groupplot}
+\end{tikzpicture}\\[-1pt]
+\ref{rqonelegend}
+\caption{P1 (WDI v0, 66 test questions, 80$\to$360 charts as twins are added). Relevance-only selection falls from 0.80 to 0.29; the learned model stays near the oracle. Ordinary Recall@20 (dotted) does not move, while relevance-only Composable Recall falls by 83 points.}
+\label{fig:rq1}
+\end{figure}
+
+Figure~\ref{fig:rq1} shows the failure the proposal predicted, and it is larger than predicted (at least 20 points): top-2 relevance loses 51 points of strict success and 83 points of Composable Recall. MMR diversity~\citep{carbonell1998mmr} does not help, because it cannot tell which differences matter. On the larger tracks the gap is even wider. The reference set is in the pool for 0.94--1.00 of questions on every track, but relevance-only Composable Recall is 0.000--0.105 (App.~\ref{app:cr}). The gap is closed by \textbf{twin negatives}, not by encoder size: without them the so400m model scores 0.248, equal to top-2 relevance.
+
+\begin{table}[t]
+\centering\footnotesize
+\caption{P1 on every track: Composable Recall at pool depth (fused pools; learned = zero-shot model, $N$=2 on dense). The reference set is almost always \emph{retrieved}, but relevance-only selection almost never yields a composable set.}
+\label{tab:cr}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Track & Ref.\ set in pool & CR top-2 & CR learned & CR cascade \\
+\midrule
+Clean WDI v1 pairs & 1.000 & 0.010 & 0.984 & 1.000 \\
+T4a pairs / bridge & 1.000 / 0.998 & 0.009 / 0.000 & 0.515 / 0.077 & 0.982 / 0.977 \\
+House pairs / bridge & 0.975 / 0.981 & 0.041 / 0.000 & 0.283 / 0.000 & 0.957 / 0.970 \\
+Dense pairs / bridge & 0.999 / 1.000 & 0.105 / 0.006 & 0.854 / 0.163 & 0.992 / 0.969 \\
+Clean v1 / OWID bridge & 0.942 / 0.967 & 0.005 / 0.008 & 0.798 / 0.827 & 0.942 / 0.967 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%---------------------------------------------------------------------
+\subsection{P2 --- The system on every test set}
+\label{sec:p2}
+
+\begin{table*}[t]
+\centering\footnotesize
+\caption{P2: strict success on every test set (test split; learned models are means of seeds 42/43/44). ``Learned alone'' is the best variant that uses \emph{no} labels from that test publisher or renderer; ``Top-$k$'' is top-2 for pairs and top-3 for bridges. The cascade (Figure~\ref{fig:pipeline}) uses the 32B schema reader with the LoRA y-axis, LoRA tables and a zero-shot learned fallback. \textbf{Bold}: at the pool ceiling. Answers: cascade on fused pools with the LoRA reader, with gold or reference-chart evidence in parentheses; T4a rows read ``Change in'' charts as an index (a post-hoc reading).}
+\label{tab:scoreboard}
+\begin{tabular}{@{}l r @{\hspace{8pt}} ccc cc @{\hspace{10pt}} cc @{\hspace{10pt}} c@{}}
+\toprule
+& & \multicolumn{5}{c}{Keyword pools (BM25 over OCR)} & \multicolumn{2}{c}{Fused pools (+ColQwen2)} & \\
+\cmidrule(lr){3-7}\cmidrule(lr){8-9}
+Test set & $n$ & \textcolor{cRel}{Top-$k$} & \textcolor{cLLM}{LLM 32B} & \textcolor{cLrn}{Learned alone} & \textcolor{cCas}{Cascade} & Ceiling & \textcolor{cCas}{Cascade} & Ceiling & Answer acc.\ (gold) \\
+\midrule
+Clean WDI v1 pairs & 206 & 0.248 & 0.927 & 0.903 & \textbf{1.000} & 1.000 & \textbf{1.000} & 1.000 & 0.786 (0.748) \\
+Clean OWID pairs & 756 & 0.372 & 0.886 & 0.610 & \textbf{0.999} & 0.999 & \textbf{1.000} & 1.000 & 0.724 (0.728) \\
+Clean v1 bridge & 206 & 0.364 & 0.709 & 0.828 & \textbf{0.942} & 0.942 & \textbf{0.942} & 0.942 & 0.712 (0.738) \\
+Clean OWID bridge & 756 & 0.458 & 0.649 & 0.857 & \textbf{0.931} & 0.931 & \textbf{0.967} & 0.967 & 0.698 (0.745) \\
+\midrule
+T1 reworded WDI pairs & 206 & 0.117 & 0.646 & 0.531 & \textbf{0.714} & 0.714 & \textbf{1.000} & 1.000 & 0.762 (0.748) \\
+T1 reworded OWID pairs & 756 & 0.265 & 0.893 & 0.585 & \textbf{0.996} & 0.996 & \textbf{1.000} & 1.000 & 0.720 (0.728) \\
+T1 reworded v1 bridge & 206 & 0.175 & 0.549 & 0.524 & \textbf{0.733} & 0.733 & \textbf{0.956} & 0.956 & 0.715 (0.738) \\
+T1 reworded OWID bridge & 756 & 0.323 & 0.653 & 0.790 & \textbf{0.925} & 0.925 & \textbf{0.950} & 0.950 & 0.690 (0.745) \\
+\midrule
+T4a OWID images, pairs & 440 & 0.084 & 0.700 & 0.925 & 0.981 & 0.982 & \textbf{1.000} & 1.000 & 0.670 (0.686) \\
+T4a OWID images, bridge & 440 & 0.280 & 0.600 & 0.352 & 0.986 & 1.000 & 0.986 & 0.998 & 0.702 (0.691) \\
+T4a $\times$ T1, pairs & 440 & 0.064 & 0.723 & 0.902 & 0.930 & 0.934 & \textbf{0.998} & 0.998 & 0.693 (0.686) \\
+T4a $\times$ T1, bridge & 440 & 0.075 & 0.566 & 0.266 & 0.923 & 0.955 & 0.975 & 1.000 & 0.709 (0.691) \\
+\midrule
+House renderer, pairs & 365 & 0.258 & 0.745 & 0.137 & 0.781 & 0.792 & 0.960 & 0.975 & 0.774 (0.858) \\
+House renderer, bridge & 365 & 0.110 & 0.710 & 0.067 & 0.642 & 0.795 & 0.970 & 0.981 & 0.778 (0.844) \\
+Dense 8$\times$10, pairs & 679 & 0.152 & 0.760 & 0.920 & 0.980 & 0.982 & 0.996 & 0.999 & 0.548 (0.551) \\
+Dense 8$\times$10, bridge & 679 & 0.455 & 0.624 & 0.161 & 0.963 & 1.000 & 0.964 & 1.000 & 0.582 (0.568) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:scoreboard} is the main result. (i)~Relevance alone is never enough (0.06--0.46). (ii)~On fused pools the cascade reaches the pool ceiling on 10 of the 12 clean, T1 and T4a sets, and it is within 0.04 of the ceiling on the house and dense tracks, with no labels from OWID or the house renderer. (iii)~Learned compatibility \emph{alone} transfers unevenly: the pair model reaches 0.925 on OWID's images but only 0.137 on the house renderer. Its zero-shot transfer is renderer-specific, which corrects a claim we made earlier. (iv)~The 32B LLM reranker is strong on pairs (0.70--0.93) and weak on bridges (0.55--0.71), and it costs about 10$^4\times$ more per question than the learned model (10--19\,s against 2.5\,ms). (v)~Fusing ColQwen2 matters most exactly where keyword retrieval breaks: reworded questions and an unseen renderer. (Figure~\ref{fig:fusion}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xbar,bar width=3.4pt,width=0.82\columnwidth,height=3.9cm,
+  xmin=0.6,xmax=1.02,xtick={0.6,0.7,0.8,0.9,1.0},
+  symbolic y coords={hb,hp,t4t1,t1ob,t1vb,t1w},ytick=data,
+  yticklabels={House bridge,House pairs,T4a$\times$T1 pairs,T1 OWID bridge,T1 v1 bridge,T1 WDI pairs},
+  enlarge y limits=0.12,
+  tick label style={font=\scriptsize},label style={font=\scriptsize},xlabel={pool ceiling (a valid set is in the pool)},
+  legend style={font=\scriptsize,draw=none,at={(0.5,1.02)},anchor=south,legend columns=2},
+  xmajorgrids,grid style={black!8}]
+\addplot[fill=cRel!45,draw=cRel] coordinates {(0.795,hb)(0.792,hp)(0.934,t4t1)(0.925,t1ob)(0.733,t1vb)(0.714,t1w)};
+\addplot[fill=cCas,draw=cCas!80!black] coordinates {(0.981,hb)(0.975,hp)(0.998,t4t1)(0.950,t1ob)(0.956,t1vb)(1.000,t1w)};
+\legend{BM25 over OCR,BM25 $\oplus$ ColQwen2 (RRF)}
+\end{axis}
+\end{tikzpicture}
+\caption{P2: fusing a visual retriever lifts the pool ceiling exactly where keyword retrieval breaks (reworded questions, unseen renderer). On every set the cascade's strict success then rises with the ceiling (Table~\ref{tab:scoreboard}).}
+\label{fig:fusion}
+\end{figure}
+
+%---------------------------------------------------------------------
+\subsection{P3 --- RQ3: 3-chart questions need set-level models}
+\label{sec:p3}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[ybar,bar width=4.3pt,width=0.97\columnwidth,height=4.3cm,
+  symbolic x coords={v1,v2,OWID},xtick=data,
+  xticklabels={v1 bridge ($k$=50),v2 bridge ($k$=80),OWID bridge ($k$=40)},
+  ymin=0,ymax=1,ytick={0,0.2,0.4,0.6,0.8,1},ylabel={3-chart strict success},
+  enlarge x limits=0.2,
+  tick label style={font=\scriptsize},label style={font=\scriptsize},
+  legend style={font=\scriptsize,draw=none,at={(0.5,1.02)},anchor=south,legend columns=3,column sep=3pt},
+  ymajorgrids,grid style={black!8}]
+\addplot[fill=cLLM!35,draw=cLLM] coordinates {(v1,0.038)(v2,0.012)(OWID,0.000)};
+\addplot[fill=cLLM,draw=cLLM!80!black] coordinates {(v1,0.208)(v2,0.106)(OWID,0.160)};
+\addplot[fill=cExt!35,draw=cExt] coordinates {(v1,0.623)(v2,0.682)(OWID,0.655)};
+\addplot[fill=cLrn,draw=cLrn!80!black] coordinates {(v1,0.711)(v2,0.722)(OWID,0.715)};
+\addplot[fill=cExt,draw=cExt!80!black] coordinates {(v1,0.811)(v2,0.859)(OWID,0.747)};
+\addplot[fill=white,draw=cOra,thick] coordinates {(v1,0.849)(v2,0.894)(OWID,0.856)};
+\legend{LLM 7B,LLM 32B,Rule join (DePlot tables),Learned set model,Rule join (7B tables),Oracle}
+\end{axis}
+\end{tikzpicture}
+\caption{P3: success on the 53 / 85 / 194 test questions that need three charts. Top-3 relevance and the best pair model both score 0.000. Learned set models are means of 3 seeds (3-chart std 0.02--0.04).}
+\label{fig:bridge}
+\end{figure}
+
+Figure~\ref{fig:bridge}: learned set models solve \textbf{3.4$\times$ to 6.8$\times$} as many 3-chart questions as the 32B reranker, which rarely puts together a 3-part set. Getting there took four steps on the v1 bridge (App.~\ref{app:bridge}): the first set model scored 0.000 on 3-chart questions, stable training 0.189, coverage features 0.415 (the ceiling at $k{=}20$ was 0.434), and deeper pools with pool negatives 0.711. A rule join with good (7B) tables is better still (0.811--0.859). Its 16 misses on the v1 bridge include 12 questions with no valid set in the pool, and using the learned set model as its fallback reaches the oracle overall on v1 and v2 (0.942 and 0.961). The learned model's wins are exactly the questions where the join abstains.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{05_bridge_set_success}
+\caption{Sample output, 3-chart question (v1 bridge test). The learned set model assembles the female chart (a valid log-axis twin) with the two complementary male parts (green: gold), which no pair model can do. The oracle accepts the set.}
+\label{fig:bridgeok}
+\end{figure}
+
+%---------------------------------------------------------------------
+\subsection{P4 --- RQ2: real charts and the cost of adaptation}
+\label{sec:p4}
+
+\begin{table}[t]
+\centering\footnotesize
+\caption{P4: T4a (OWID's own images, 440 test questions each, keyword pools), grouped by what each method needs to adapt. ``Post hoc'' marks a rule written after its errors were seen on test.}
+\label{tab:t4a}
+\begin{tabular}{@{}llcc@{}}
+\toprule
+Adaptation & Method & Pairs & Bridge \\
+\midrule
+\multirow{4}{*}{None} & Top-2 / top-3 & 0.084 & 0.280 \\
+ & Frozen parsed join (pre-registered) & 0.373 & 0.327 \\
+ & LLM reranker 32B & 0.700 & 0.600 \\
+ & Learned, best zero-shot & \textbf{0.925} & 0.352 \\
+\midrule
+\multirow{3}{*}{Automatic} & VLM-schema join 7B / 32B & 0.784 / 0.927 & 0.798 / 0.957 \\
+ & Cascade, 7B reader & 0.961 & 0.864 \\
+ & Cascade, 32B + LoRA reader & \textbf{0.981} & \textbf{0.986} \\
+\midrule
+\multirow{2}{*}{Few labels} & Learned, 10 OWID lineages & 0.968 & 0.915 \\
+ & Cascade 7B, 2 OWID lineages & 0.971 & 0.975 \\
+\midrule
+Person & Parsed join + post-hoc rule & 0.968 & 0.986 \\
+\midrule
+ & Oracle & 0.982 & 1.000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1,horizontal sep=0.75cm},
+  width=0.6\columnwidth,height=3.6cm,xmin=-0.5,xmax=10.5,xtick={0,2,5,10},
+  ymin=0,ymax=1.05,ytick={0,0.25,0.5,0.75,1},
+  tick label style={font=\scriptsize},label style={font=\scriptsize},title style={font=\scriptsize\bfseries,yshift=-4pt},
+  xlabel={labelled OWID lineages $N$},grid=major,grid style={black!8}]
+\nextgroupplot[title={Pairs},legend to name=fewshotlegend,legend columns=3,legend style={font=\scriptsize,draw=none,column sep=4pt}]
+\addplot[cLrn,very thick,mark=square*,mark size=1.3pt,error bars/.cd,y dir=both,y explicit] coordinates {(0,0.925)+-(0,0.040)(2,0.944)+-(0,0.014)(5,0.946)+-(0,0.019)(10,0.968)+-(0,0.002)};
+\addplot[cCas,thick,mark=*,mark size=1.3pt] coordinates {(0,0.961)(2,0.971)};
+\addplot[cCas!70!black,thick,dashed,domain=0:10,samples=2] {0.981};
+\addplot[cExt,thick,dotted,domain=0:10,samples=2] {0.784};
+\addplot[cRel,thick,dashdotted,domain=0:10,samples=2] {0.373};
+\legend{Learned alone,Cascade 7B,Cascade 32B (N=0),VLM join 7B,Frozen parsed join}
+\nextgroupplot[title={Bridges (2--3 charts)}]
+\addplot[cLrn,very thick,mark=square*,mark size=1.3pt,error bars/.cd,y dir=both,y explicit] coordinates {(0,0.243)+-(0,0.226)(2,0.471)+-(0,0.025)(5,0.839)+-(0,0.108)(10,0.915)+-(0,0.013)};
+\addplot[cCas,thick,mark=*,mark size=1.3pt] coordinates {(0,0.864)(2,0.975)(5,0.976)(10,0.977)};
+\addplot[cCas!70!black,thick,dashed,domain=0:10,samples=2] {0.986};
+\addplot[cExt,thick,dotted,domain=0:10,samples=2] {0.798};
+\addplot[cRel,thick,dashdotted,domain=0:10,samples=2] {0.327};
+\end{groupplot}
+\end{tikzpicture}\\[-1pt]
+\ref{fewshotlegend}
+\caption{P4: few-shot adaptation on T4a (about 11 questions per lineage; error bars are $\pm$1 std over 3 seeds). Learned pairs transfer zero-shot; learned sets need about 5 lineages. The cascade gets most of the gain with no labels at all.}
+\label{fig:fewshot}
+\end{figure}
+
+Before building T4a we fixed a rule: the learned model must beat the frozen parsed join by more than the CI. \textbf{Pairs meet it with zero labels} (0.925 vs.\ 0.373; Table~\ref{tab:t4a}). The frozen join treats OWID's ``Change in'' charts as absolute values; one post-hoc regex fixes it, but only after a person has found the problem. \textbf{Sets do not transfer zero-shot}: 0.243$\pm$0.226 (seeds 0.138 / 0.560 / 0.150), although every seed reaches 0.93--0.95 AUPRC on dev. Five labelled OWID lineages (about 55 questions) lift them to 0.839 (Figure~\ref{fig:fewshot}). A VLM schema reader adapts without labels, and with the 32B reader the cascade is at or near the oracle (0.981 / 0.986). The learned stage contributes most when the reader is weak: with the 7B reader it adds 0.18 on pairs and 0.07 on bridges, while with the 32B reader it adds at most 0.03. On real images \emph{and} reworded questions (T4a$\times$T1), our closest proxy for charts in the wild, the learned pair (0.902) ties the 32B schema join (0.891), and the cascade reaches 0.930.
+
+%---------------------------------------------------------------------
+\subsection{P5 --- Answers are limited by reading, not selection}
+\label{sec:p5}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=10cm,y=-0.42cm,font=\scriptsize]
+% grid and x axis (0.40 ... 0.80)
+\foreach \v in {0.4,0.5,0.6,0.7,0.8}{\draw[black!10] (\v,0.4) -- (\v,9.6); \node[below] at (\v,9.6) {\v};}
+\node at (0.6,11.0) {answer accuracy};
+\foreach \y/\lab in {1/{Direct VLM $\to$ derender + execute (gold)},2/{DePlot $\to$ 7B VLM tables (gold)},3/{7B $\to$ 32B VLM tables (gold)},4/{Readability-aware selection (upper bound)},5/{LoRA tables: cascade, v1 bridge},6/{LoRA tables: cascade, OWID bridge},7/{LLM answer parse: T1 OWID pairs},8/{Change-chart reading: T4a bridge},9/{Targeted reading: dense bridge}}
+  {\node[anchor=east,inner sep=2pt] at (0.4,\y) {\lab};}
+\foreach \y/\a/\b in {1/0.477/0.701,2/0.617/0.718,4/0.583/0.602,5/0.613/0.727,6/0.633/0.682,7/0.630/0.731,8/0.592/0.705,9/0.568/0.604}{
+  \draw[-{Stealth[length=4pt]},cCas!80!black,thick] (\a,\y) -- (\b,\y);
+  \fill[black!55] (\a,\y) circle (1.4pt);
+  \node[anchor=west,inner sep=1.5pt,font=\tiny] at (\b,\y) {\b};}
+\draw[-{Stealth[length=4pt]},cBad,thick] (0.718,3) -- (0.665,3);
+\fill[black!55] (0.718,3) circle (1.4pt);
+\node[anchor=east,inner sep=1.5pt,font=\tiny] at (0.665,3) {0.665};
+\end{tikzpicture}
+\caption{P5: what moved answer accuracy (from $\bullet$ to arrowhead). The \textcolor{cBad}{red} arrow is a loss. ``Gold'' rows use gold evidence; UB is an upper bound that uses true readability labels. Clean v1 bridge unless stated; App.~\ref{app:answers} gives each setting.}
+\label{fig:answers}
+\end{figure}
+
+Selection is no longer the bottleneck for answers. With the frozen 7B reader, learned-set answers (0.550--0.599) are close to the oracle set's (0.602--0.623) but well below gold evidence (0.718--0.728). Only 49\% of charts have every cell read within 5\% (31\% of grouped-bar charts, 38\% of log-axis charts, 83\% of single-line charts). Figure~\ref{fig:answers} lists the levers we tried. The \textbf{LoRA table reader trained on rendered charts gave the largest gain} (cascade 0.613$\to$0.727$\pm$0.006), so better training data helped where a bigger model did not. Even a selector that knew the true readability would add only 0.019. On dense charts about 60\% of cells are read within 5\% by every reader. Reading only the cells the question needs raised dense-bridge answers above our pre-registered bar (0.604, against 0.568) but not on dense pairs (+0.021, CI includes 0), so that rule is \emph{not} met.
+
+%---------------------------------------------------------------------
+\subsection{P6 --- Negative results and error analysis}
+\label{sec:p6}
+
+\textbf{Negative.} (a)~Fine-tuning the encoder: T4a pairs 0.925$\to$0.429. (b)~Reward training (GRPO~\citep{shao2024deepseekmath}, RQ4): v1 bridge 0.828$\to$0.819, T4a bridge zero-shot 0.243$\to$0.089; its dev reward barely moved. (c)~A listwise loss~\citep{cao2007listnet} helps a little (v1 bridge 0.851; T4a with 2 lineages 0.471$\to$0.716), and caption dropout does not help. (d)~Learned scores are \emph{not calibrated} across publishers: on T4a pairs their Composable Recall is 0.515, although the same models reach 0.993--1.000 strict success on these pools, because twins cross the dev threshold while gold sets fall below it. Two labelled lineages largely restore it (keyword pools: 0.483$\to$0.857). (e)~32B table reader, precision prompt, upscaling, reader ensembles, a trained dense retriever and per-country query decomposition all failed to help (App.~\ref{app:neg}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{g08_join_role_not_visible}
+\caption{The rule join's most common miss (OWID bridge). The role (``women'') is printed only in the small title; the 3B OCR returns the axis label without it, so the gold chart (left, green) gets no role and the join cannot use it. The learned set model, which also sees the image, still can.}
+\label{fig:error}
+\end{figure}
+
+\textbf{Errors.} Of the rule join's 28 fixable misses on the OWID bridge, 22 are charts whose role word (``women'') the OCR dropped (Figure~\ref{fig:error}) and 3 are charts where OCR merged the unit into the title. We did not patch rules on test data. An early VLM prompt (``absolute or relative?'') called all 304 absolute OWID charts relative; asking about the y-axis ticks fixed it, and the new prompt was chosen on training charts only.
+
+\begin{table}[t]
+\centering\footnotesize
+\caption{Status of each research question.}
+\label{tab:rq}
+\begin{tabularx}{\columnwidth}{@{}l>{\raggedright\arraybackslash}p{1.55cm}X@{}}
+\toprule
+RQ & Status & Evidence \\
+\midrule
+RQ1 & Answered & Top-2: 0.80$\to$0.29 with twins; CR $\le$0.105 on every track \\
+RQ2 & Partly & Pairs transfer to OWID's renderer (0.925), not to the house renderer (0.137); sets need 5--10 lineages \\
+RQ3 & Answered & Sets 0.71 vs.\ 0.00 (pairs) on 3-chart questions; listwise loss gives a small gain \\
+RQ4 & Negative so far & GRPO does not help and hurts zero-shot \\
+RQ5 & Partly & Cost measured per stage; agent-style baseline not built \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Table~\ref{tab:rq} summarizes the research questions. Overall, \textbf{learned compatibility has not beaten the best extraction pipeline outright on any test so far}. Its measured value is the questions extraction abstains on, it is most useful when the extraction reader is weak, and it adapts from a few labels without anyone diagnosing a new convention.
+
+%=====================================================================
+\section{GitHub and Demo}
+\label{sec:github}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{demo_panel_crop}
+\caption{Sample output (\texttt{scripts/demo\_panel.py}, a real test question). Top-2 relevance takes a time-sliced male twin, so the reader cannot answer. The learned pair model takes the unit-converted twin, which the oracle accepts; the reader then derenders both charts, executes the program and answers correctly. The derender-then-join (not shown) picks the same set.}
+\label{fig:demo}
+\end{figure}
+
+\textbf{Repository:} \url{https://github.com/wjalal/CHORD}, a Python 3.10 package (about 11.9k lines) with a single entry point, \texttt{python -m chord.cli}, exposing 32 subcommands. The \textbf{README} covers installation (\texttt{pip install -e .}; CPU dependencies: numpy, pandas, pyarrow, Matplotlib, Pillow, PyYAML; the optional \texttt{[gpu]} extra adds torch, transformers, accelerate, scikit-learn and SciPy). It also covers the data-root layout: bulk data is never stored in the repository, and every command takes \texttt{-{}-data-root}. Finally, it explains how datasets are obtained: pinned WDI and OWID snapshots with SHA-256 sidecars (\texttt{fetch-wdi}, \texttt{fetch-owid}, \texttt{fetch-owid-grapher}), then \texttt{render} with a dataset config, followed by the GPU pipeline (App.~\ref{app:repro}).
+
+\textbf{Running it without a GPU.} \texttt{python -m chord.cli smoke -{}-offline} renders charts and twins from fictional fixture data, builds questions and oracle labels, retrieves, selects and grades the result, then writes a PASS/FAIL report in about 10\,s on a CPU. The test suite currently passes 209 tests (2 skipped). It includes regression tests for every validity bug in App.~\ref{app:validity}, for example that pool negatives never use charts from another split.
+
+\textbf{Evidence of progress.} 1{,}001 valid run records, each with its configuration, git SHA, host and hours. Finished runs are never overwritten; invalid runs are renamed \texttt{\_INVALID} and never cited (15 validity problems found and fixed). \texttt{scripts/reproduce\_preliminary.sh} rebuilds every table and figure from finished runs. Figure~\ref{fig:demo} shows a sample output; \texttt{reports/figures/gallery/} holds nine more success and failure cases (Figure~\ref{fig:error} is one of them).
+
+%=====================================================================
+\section{Team and Individual Contributions}
+\label{sec:contrib}
+% TODO (team): fill in each member's specific implementation, experiments and analysis.
+
+\noindent\textbf{Overall team progress.} \todo{fill in}
+
+\smallskip\noindent\textbf{Sachin Deb.} \todo{fill in}
+
+\smallskip\noindent\textbf{Wasif Jalal.} \todo{fill in}
+
+\smallskip\noindent\textbf{S M Nayeemul Islam.} \todo{fill in}
+
+\smallskip\noindent\textbf{Mohammad Dalwai.} \todo{fill in}
+
+%=====================================================================
+\section{Challenges and Next Steps}
+\label{sec:next}
+
+\textbf{What is working.} Program-checked labels from rendering; twin negatives as the source of the compatibility signal; set models with coverage features for 3-chart questions; BM25 fused with ColQwen2, which removes the retrieval ceiling under rewording and renderer shift; the abstention-gated cascade, which is at the ceiling on 10 of 12 sets; and LoRA readers trained only on rendered charts.
+
+\textbf{What is not working yet.} (i)~Zero-shot set models on new renderers (0.07--0.35). (ii)~Value reading on dense charts: about 60\% of cells are read within 5\% by every reader, and no adaptation, scale, resolution or prompt fixed it. (iii)~Reward training (GRPO) does not help. (iv)~Learned scores are not calibrated across publishers, so they cannot yet serve as graph-edge weights.
+
+\textbf{Challenges.} (1)~\emph{A strong rule baseline.} A join written with knowledge of the templates solves the clean benchmark, so a decisive test must use conditions the rules were not written for; this is why we built T1, T4a, the house renderer and the dense track. (2)~\emph{Post-hoc fixes.} The OWID role lexicon, the ``Change in'' rule, the cascade order and the change-chart reading were all decided after seeing test results. We disclose each of them (App.~\ref{app:validity}), and T4b will be the first test of a frozen pipeline. (3)~\emph{Small 3-chart test sets} (53 questions on v1; seed spread up to $\pm$0.065). (4)~\emph{Compute.} Each account has a limited GPU allocation, accounts rotate, and the tmux session dies with the allocation. This forced resumable, sharded jobs, per-node handoff notes and end-of-window guards; one faulty guard mislabelled 32 finished runs, which we later restored. (5)~\emph{Data access.} FRED's \texttt{robots.txt} disallows chart images, so that track was abandoned.
+
+\begin{table}[t]
+\centering\footnotesize
+\caption{Timeline and concrete milestones.}
+\label{tab:timeline}
+\begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}p{1.7cm}X@{}}
+\toprule
+When & Milestone and deliverable \\
+\midrule
+late Nov 2026 & Fill the human-review sheets; agree on the metric definitions; \textbf{freeze} the cascade (fused pools, 32B schema + LoRA y-axis, LoRA tables, LLM answer parse); final course report and demo. \\
+Dec 2026--Jan 2027 & T4b: collect, transcribe and double-check 100--150 questions; run the frozen pipeline once under the pre-registered rule. \\
+Feb--May 2027 & Agent-style baseline (RQ5); unseen twin families; dense-reading router on a new split; scale to 50k+ charts. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Next steps.} \textbf{(1) T4b, charts in the wild} (Dec--Jan): 100--150 human-written questions over real figures (Eurostat, OECD, World Bank, Pew, open papers), each with 2--3 gold charts and 2--4 hard negatives, transcribed and double-checked (20--35 person-hours). Before any T4b chart is seen we will \textbf{freeze} the cascade, its prompts and its order, and pre-register the decision rule. The result decides between a method paper and a benchmark-and-analysis paper. \textbf{(2) Human review} of 51 edge-case sets, 89 paraphrases and a 150-question T4a sample (the sheets are built but not yet filled in). \textbf{(3) Dense value reading:} pre-register a series-count router on a new split; its threshold was seen post hoc, so it cannot be tuned on the current test split. \textbf{(4) RQ5:} an agent-style VLM search baseline, and per-question cost curves. \textbf{(5) Metrics:} fill the join's alignment plan at selection time and agree on the definitions of Composable Recall and Alignment-F1 as a team. \textbf{(6) Scale and harder twins} (Feb--May): unseen twin families (per capita, cumulative, smoothed) and 50k+ charts.
+
+\textbf{Expected final deliverables.} (a)~The frozen \chord{} pipeline, with code to train and evaluate it; (b)~\lake{} with its synthetic, reworded, real-renderer, house-renderer and dense tracks, released as configs plus pinned snapshot hashes; (c)~T4b results under the pre-registered decision rule; (d)~an analysis of when learned compatibility is needed and when explicit extraction is enough; (e)~the final course report, a demo, and a tagged repository release.
+
+% Main report ends here (8 pages); references follow on a new page (up to 2 pages).
+\clearpage
+
+% Bibliography is embedded (generated from references.bib with plainnat), so no .bib file
+% or BibTeX run is needed. To regenerate: restore the two lines below and run bibtex.
+% \bibliographystyle{plainnat}
+% \bibliography{references}
+{\small
+\begin{thebibliography}{40}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\expandafter\ifx\csname urlstyle\endcsname\relax
+  \providecommand{\doi}[1]{doi: #1}\else
+  \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
+
+\bibitem[Abdin et~al.(2024)]{abdin2024phi4}
+Marah Abdin et~al.
+\newblock {Phi-4} technical report.
+\newblock \emph{arXiv preprint arXiv:2412.08905}, 2024.
+
+\bibitem[Bai et~al.(2025)]{bai2025qwen25vl}
+Shuai Bai et~al.
+\newblock {Qwen2.5-VL} technical report.
+\newblock \emph{arXiv preprint arXiv:2502.13923}, 2025.
+
+\bibitem[Cao et~al.(2007)Cao, Qin, Liu, Tsai, and Li]{cao2007listnet}
+Zhe Cao, Tao Qin, Tie-Yan Liu, Ming-Feng Tsai, and Hang Li.
+\newblock Learning to rank: From pairwise approach to listwise approach.
+\newblock In \emph{Proceedings of ICML}, pages 129--136, 2007.
+
+\bibitem[Carbonell and Goldstein(1998)]{carbonell1998mmr}
+Jaime Carbonell and Jade Goldstein.
+\newblock The use of {MMR}, diversity-based reranking for reordering documents
+  and producing summaries.
+\newblock In \emph{Proceedings of SIGIR}, pages 335--336, 1998.
+
+\bibitem[ChartFinder()]{chartfinder2025}
+ChartFinder.
+\newblock {ChartFinder} and {CRBench}: text-to-chart retrieval with
+  near-duplicate distractors.
+\newblock arXiv:2505.10043, 2025.
+
+\bibitem[Chen et~al.(2024)Chen, Zhang, and Roth]{chen2024jar}
+Peter~Baile Chen, Yi~Zhang, and Dan Roth.
+\newblock Is table retrieval a solved problem? exploring join-aware multi-table
+  retrieval.
+\newblock In \emph{Proceedings of ACL}, 2024.
+
+\bibitem[Chen et~al.(2025)Chen, Zhang, Cafarella, and Roth]{chen2025arm}
+Peter~Baile Chen, Yi~Zhang, Michael Cafarella, and Dan Roth.
+\newblock Can we retrieve everything all at once? {ARM}: An alignment-oriented
+  {LLM}-based retrieval method.
+\newblock \emph{arXiv preprint arXiv:2501.18539}, 2025.
+
+\bibitem[Chen et~al.(2023)Chen, Ma, Wang, and Cohen]{chen2023pot}
+Wenhu Chen, Xueguang Ma, Xinyi Wang, and William~W. Cohen.
+\newblock Program of thoughts prompting: Disentangling computation from
+  reasoning for numerical reasoning tasks.
+\newblock In \emph{Transactions on Machine Learning Research (TMLR)}, 2023.
+
+\bibitem[Cho et~al.(2024)Cho, Mahata, Irsoy, He, and Bansal]{cho2024m3docrag}
+Jaemin Cho, Debanjan Mahata, Ozan Irsoy, Yujie He, and Mohit Bansal.
+\newblock {M3DocRAG}: Multi-modal retrieval is what you need for multi-page
+  multi-document understanding.
+\newblock \emph{arXiv preprint arXiv:2411.04952}, 2024.
+
+\bibitem[Conneau et~al.(2017)Conneau, Kiela, Schwenk, Barrault, and
+  Bordes]{conneau2017infersent}
+Alexis Conneau, Douwe Kiela, Holger Schwenk, Lo{\"i}c Barrault, and Antoine
+  Bordes.
+\newblock Supervised learning of universal sentence representations from
+  natural language inference data.
+\newblock In \emph{Proceedings of EMNLP}, pages 670--680, 2017.
+
+\bibitem[Cormack et~al.(2009)Cormack, Clarke, and B{\"u}ttcher]{cormack2009rrf}
+Gordon~V. Cormack, Charles L.~A. Clarke, and Stefan B{\"u}ttcher.
+\newblock Reciprocal rank fusion outperforms {C}ondorcet and individual rank
+  learning methods.
+\newblock In \emph{Proceedings of SIGIR}, pages 758--759, 2009.
+
+\bibitem[Efron and Tibshirani(1993)]{efron1993bootstrap}
+Bradley Efron and Robert~J. Tibshirani.
+\newblock \emph{An Introduction to the Bootstrap}.
+\newblock Chapman \& Hall, 1993.
+
+\bibitem[Faysse et~al.(2025)Faysse, Sibille, Wu, Omrani, Viaud, Hudelot, and
+  Colombo]{faysse2025colpali}
+Manuel Faysse, Hugues Sibille, Tony Wu, Bilel Omrani, Gautier Viaud, C{\'e}line
+  Hudelot, and Pierre Colombo.
+\newblock {ColPali}: Efficient document retrieval with vision language models.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2025.
+
+\bibitem[Foroutan et~al.(2025)]{foroutan2025wikimixqa}
+Negar Foroutan et~al.
+\newblock {WikiMixQA}: A multimodal benchmark for question answering over
+  tables and charts.
+\newblock In \emph{Findings of ACL}, 2025.
+
+\bibitem[Gardner et~al.(2020)]{gardner2020contrast}
+Matt Gardner et~al.
+\newblock Evaluating models' local decision boundaries via contrast sets.
+\newblock In \emph{Findings of EMNLP}, 2020.
+
+\bibitem[Geifman and El-Yaniv(2017)]{geifman2017selective}
+Yonatan Geifman and Ran El-Yaniv.
+\newblock Selective classification for deep neural networks.
+\newblock In \emph{Advances in Neural Information Processing Systems
+  (NeurIPS)}, 2017.
+
+\bibitem[Hu et~al.(2022)Hu, Shen, Wallis, Allen-Zhu, Li, Wang, Wang, and
+  Chen]{hu2022lora}
+Edward~J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean
+  Wang, Lu~Wang, and Weizhu Chen.
+\newblock {LoRA}: Low-rank adaptation of large language models.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2022.
+
+\bibitem[Hunter(2007)]{hunter2007matplotlib}
+John~D. Hunter.
+\newblock Matplotlib: A {2D} graphics environment.
+\newblock \emph{Computing in Science \& Engineering}, 9\penalty0 (3):\penalty0
+  90--95, 2007.
+
+\bibitem[Karpukhin et~al.(2020)Karpukhin, O{\u{g}}uz, Min, Lewis, Wu, Edunov,
+  Chen, and Yih]{karpukhin2020dpr}
+Vladimir Karpukhin, Barlas O{\u{g}}uz, Sewon Min, Patrick Lewis, Ledell Wu,
+  Sergey Edunov, Danqi Chen, and Wen-tau Yih.
+\newblock Dense passage retrieval for open-domain question answering.
+\newblock In \emph{Proceedings of EMNLP}, pages 6769--6781, 2020.
+
+\bibitem[Kaushik et~al.(2020)Kaushik, Hovy, and
+  Lipton]{kaushik2020counterfactual}
+Divyansh Kaushik, Eduard Hovy, and Zachary~C. Lipton.
+\newblock Learning the difference that makes a difference with
+  counterfactually-augmented data.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2020.
+
+\bibitem[Lee et~al.(2019)Lee, Lee, Kim, Kosiorek, Choi, and
+  Teh]{lee2019settransformer}
+Juho Lee, Yoonho Lee, Jungtaek Kim, Adam Kosiorek, Seungjin Choi, and Yee~Whye
+  Teh.
+\newblock Set transformer: A framework for attention-based
+  permutation-invariant neural networks.
+\newblock In \emph{Proceedings of ICML}, pages 3744--3753, 2019.
+
+\bibitem[Lewis et~al.(2021)Lewis, Stenetorp, and Riedel]{lewis2021overlap}
+Patrick Lewis, Pontus Stenetorp, and Sebastian Riedel.
+\newblock Question and answer test-train overlap in open-domain question
+  answering datasets.
+\newblock In \emph{Proceedings of EACL}, 2021.
+
+\bibitem[Liu et~al.(2023{\natexlab{a}})Liu, Eisenschlos, Piccinno, Krichene,
+  Pang, Lee, Joshi, Chen, Collier, and Altun]{liu2023deplot}
+Fangyu Liu, Julian~Martin Eisenschlos, Francesco Piccinno, Syrine Krichene,
+  Chenxi Pang, Kenton Lee, Mandar Joshi, Wenhu Chen, Nigel Collier, and Yasemin
+  Altun.
+\newblock {DePlot}: One-shot visual language reasoning by plot-to-table
+  translation.
+\newblock In \emph{Findings of ACL}, 2023{\natexlab{a}}.
+
+\bibitem[Liu et~al.(2023{\natexlab{b}})Liu, Piccinno, Krichene, Pang, Lee,
+  Joshi, Altun, Collier, and Eisenschlos]{liu2023matcha}
+Fangyu Liu, Francesco Piccinno, Syrine Krichene, Chenxi Pang, Kenton Lee,
+  Mandar Joshi, Yasemin Altun, Nigel Collier, and Julian~Martin Eisenschlos.
+\newblock {MatCha}: Enhancing visual language pretraining with math reasoning
+  and chart derendering.
+\newblock In \emph{Proceedings of ACL}, 2023{\natexlab{b}}.
+
+\bibitem[Masry et~al.(2022)Masry, Long, Tan, Joty, and Hoque]{masry2022chartqa}
+Ahmed Masry, Do~Xuan Long, Jia~Qing Tan, Shafiq Joty, and Enamul Hoque.
+\newblock {ChartQA}: A benchmark for question answering about charts with
+  visual and logical reasoning.
+\newblock In \emph{Findings of ACL}, 2022.
+
+\bibitem[Masry et~al.(2023)Masry, Kavehzadeh, Do, Hoque, and
+  Joty]{masry2023unichart}
+Ahmed Masry, Parsa Kavehzadeh, Xuan~Long Do, Enamul Hoque, and Shafiq Joty.
+\newblock {UniChart}: A universal vision-language pretrained model for chart
+  comprehension and reasoning.
+\newblock In \emph{Proceedings of EMNLP}, 2023.
+
+\bibitem[Masry et~al.(2025)]{masry2025chartqapro}
+Ahmed Masry et~al.
+\newblock {ChartQAPro}: A more diverse and challenging benchmark for chart
+  question answering.
+\newblock In \emph{Findings of ACL}, 2025.
+
+\bibitem[Methani et~al.(2020)Methani, Ganguly, Khapra, and
+  Kumar]{methani2020plotqa}
+Nitesh Methani, Pritha Ganguly, Mitesh~M. Khapra, and Pratyush Kumar.
+\newblock {PlotQA}: Reasoning over scientific plots.
+\newblock In \emph{Proceedings of WACV}, 2020.
+
+\bibitem[{Our World in Data}(2026)]{owid2026grapher}
+{Our World in Data}.
+\newblock Our world in data: grapher charts and data ({CC BY} 4.0).
+\newblock \url{https://ourworldindata.org}, snapshot of 2026-10-23, 2026.
+
+\bibitem[Robertson and Zaragoza(2009)]{robertson2009bm25}
+Stephen Robertson and Hugo Zaragoza.
+\newblock The probabilistic relevance framework: {BM25} and beyond.
+\newblock \emph{Foundations and Trends in Information Retrieval}, 3\penalty0
+  (4):\penalty0 333--389, 2009.
+
+\bibitem[Shao et~al.(2024)]{shao2024deepseekmath}
+Zhihong Shao et~al.
+\newblock {DeepSeekMath}: Pushing the limits of mathematical reasoning in open
+  language models.
+\newblock \emph{arXiv preprint arXiv:2402.03300}, 2024.
+
+\bibitem[Sun et~al.(2023)Sun, Yan, Ma, Wang, Ren, Chen, Yin, and
+  Ren]{sun2023rankgpt}
+Weiwei Sun, Lingyong Yan, Xinyu Ma, Shuaiqiang Wang, Pengjie Ren, Zhumin Chen,
+  Dawei Yin, and Zhaochun Ren.
+\newblock Is {ChatGPT} good at search? investigating large language models as
+  re-ranking agents.
+\newblock In \emph{Proceedings of EMNLP}, 2023.
+
+\bibitem[Suri et~al.(2025)Suri, Mathur, Dernoncourt, Goswami, Rossi, and
+  Manocha]{suri2025visdom}
+Manan Suri, Puneet Mathur, Franck Dernoncourt, Kanika Goswami, Ryan~A. Rossi,
+  and Dinesh Manocha.
+\newblock {VisDoM}: Multi-document {QA} with visually rich elements using
+  multimodal retrieval-augmented generation.
+\newblock In \emph{Proceedings of NAACL}, 2025.
+
+\bibitem[Tschannen et~al.(2025)]{tschannen2025siglip2}
+Michael Tschannen et~al.
+\newblock {SigLIP 2}: Multilingual vision-language encoders with improved
+  semantic understanding, localization, and dense features.
+\newblock \emph{arXiv preprint arXiv:2502.14786}, 2025.
+
+\bibitem[Viola and Jones(2001)]{viola2001cascade}
+Paul Viola and Michael Jones.
+\newblock Rapid object detection using a boosted cascade of simple features.
+\newblock In \emph{Proceedings of CVPR}, 2001.
+
+\bibitem[{World Bank}(2026)]{worldbank2026wdi}
+{World Bank}.
+\newblock World development indicators.
+\newblock
+  \url{https://databank.worldbank.org/source/world-development-indicators},
+  snapshot of 2026-10-08, 2026.
+
+\bibitem[Xiong et~al.(2021)Xiong, Li, Iyer, Du, Lewis, Wang, Mehdad, Yih,
+  Riedel, Kiela, and O{\u{g}}uz]{xiong2021mdr}
+Wenhan Xiong, Xiang~Lorraine Li, Srini Iyer, Jingfei Du, Patrick Lewis,
+  William~Yang Wang, Yashar Mehdad, Wen-tau Yih, Sebastian Riedel, Douwe Kiela,
+  and Barlas O{\u{g}}uz.
+\newblock Answering complex open-domain questions with multi-hop dense
+  retrieval.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2021.
+
+\bibitem[Yang et~al.(2025)]{yang2025chartmrag}
+Yuming Yang et~al.
+\newblock Benchmarking multimodal {RAG} through a chart-based document
+  question-answering generation framework ({Chart-MRAG Bench}).
+\newblock arXiv:2502.14864, 2025.
+
+\bibitem[Zaheer et~al.(2017)Zaheer, Kottur, Ravanbakhsh, Poczos, Salakhutdinov,
+  and Smola]{zaheer2017deepsets}
+Manzil Zaheer, Satwik Kottur, Siamak Ravanbakhsh, Barnabas Poczos, Ruslan
+  Salakhutdinov, and Alexander Smola.
+\newblock Deep sets.
+\newblock In \emph{Advances in Neural Information Processing Systems
+  (NeurIPS)}, 2017.
+
+\bibitem[Zhu et~al.(2025)Zhu, Jia, Zhang, Li, and Jiang]{zhu2025multichartqa}
+Zifeng Zhu, Mengzhao Jia, Zhihan Zhang, Lang Li, and Meng Jiang.
+\newblock {MultiChartQA}: Benchmarking vision-language models on multi-chart
+  problems.
+\newblock In \emph{Proceedings of NAACL}, 2025.
+
+\end{thebibliography}
+}
+
+%=====================================================================
+\clearpage
+\onecolumn
+\appendix
+\addtocontents{toc}{\protect\setcounter{tocdepth}{2}}
+\setlength{\tabcolsep}{4pt}
+
+\begin{center}
+{\Large\bfseries Appendix: full setup, every evaluation, ablations and interpretation}
+\end{center}
+
+\noindent All numbers are test-split strict success unless stated; learned rows are mean $\pm$ std over seeds 42/43/44. Run names refer to directories under the data root's \texttt{runs/}. Each table is followed by an \emph{interpretation} line.
+
+\tableofcontents
+\clearpage
+
+%---------------------------------------------------------------------
+\section{Inventory of every evaluation run so far}
+\label{app:inventory}
+
+\noindent The table below lists every evaluation family run so far (1{,}001 valid run records; runs marked \texttt{\_INVALID} or \texttt{\_xsplitneg} are excluded and never cited). ``Status'' is \emph{done} unless stated.
+
+{\small
+\setlength{\tabcolsep}{3pt}
+\begin{longtable}{@{}r>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}p{2.9cm}>{\raggedright\arraybackslash}p{5.1cm}>{\raggedright\arraybackslash}p{2.5cm}l@{}}
+\toprule
+\# & Evaluation & Test set(s) & Conditions / methods compared & Metrics & App. \\
+\midrule
+\endfirsthead
+\toprule
+\# & Evaluation & Test set(s) & Conditions / methods compared & Metrics & App. \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\multicolumn{6}{@{}l}{\textit{Benchmark, encoders and retrieval}}\\
+1 & Twin-density sweep (RQ1) & WDI v0 & density 0 / .25 / .5 / 1; top-2, MMR, random edges, learned, oracle & strict, CR@20, Recall@20 & \ref{app:v0} \\
+2 & Encoder and OCR-pool ablation & WDI v0 & SigLIP2-B/256, B/512, so400m/512, $\pm$OCR text; BM25 vs.\ BM25+OCR pools & strict, twin confusion, AUROC/AUPRC & \ref{app:v0} \\
+3 & No-twin-negative ablation (D) & v0, v1, unemployment, OWID & same model trained without twin negatives & strict, AUPRC, twin rejection & \ref{app:v0} \\
+4 & Encoder diagnostics & WDI v0 & frozen text$\to$image retrieval; zero-shot chart type; image neighbours & recall@10, accuracy & \ref{app:v0} \\
+5 & OCR quality and CPU OCR & v0; 60 sampled WDI/OWID charts & Qwen2.5-VL-3B vs.\ RapidOCR & legend/years/role recall, s/chart & \ref{app:v0}, \ref{app:impl} \\
+6 & Mixed-lineage headline & WDI v1 & relevance baselines; learned (3 encoders) & strict, bootstrap $\Delta$ & \ref{app:v1} \\
+7 & Unseen topic (family holdout) & unemployment & same & strict, bootstrap $\Delta$ & \ref{app:v1} \\
+8 & Unseen topic + unseen theme & unemployment, \texttt{soft} theme & same & strict, AUPRC & \ref{app:v1} \\
+9 & Publisher holdout (pairs) & OWID data, our renderer & frozen vs.\ fine-tuned; image vs.\ +OCR & strict, twin confusion & \ref{app:pub} \\
+10 & Multi-publisher training & held-out CVD / schooling & WB only vs.\ + other OWID family, $\pm$fine-tune & strict, AUPRC & \ref{app:pub} \\
+\multicolumn{6}{@{}l}{\textit{Baselines and set selection}}\\
+11 & Strong baselines, pairs & WDI v1, unemployment, OWID & rule join (DePlot / 7B tables); LLM 7B v1/v2, 32B v2 & strict; join precision/recall & \ref{app:baselines} \\
+12 & Strong baselines, bridges & v1 / v2 / OWID bridge & same + set models & strict all / 2 / 3-chart & \ref{app:baselines} \\
+13 & Set-model development & v1 bridge & set v1/v2/v3, pair+set hybrid, coverage features & strict, size acc., AUPRC & \ref{app:bridge} \\
+14 & Pool-depth sweep & v1, v2 bridge & $k$=20--100; pool negatives from top-40/50 & strict, oracle & \ref{app:bridge} \\
+15 & Retrieval variants & v1, v2 bridge & image-neighbour expansion; trained dense retriever; per-country decomposition & pool ceiling, strict & \ref{app:bridge} \\
+16 & Bridge on a new publisher & OWID bridge & v3 vs.\ pool negatives; role-lexicon fix & strict, answers & \ref{app:bridge} \\
+17 & Stage B/C training & v1, OWID, T4a bridges & listwise loss, caption dropout, GRPO & strict & \ref{app:stagec} \\
+\multicolumn{6}{@{}l}{\textit{Stress tracks}}\\
+18 & T1 reworded questions & WDI, OWID, v1 and OWID bridges & rule vs.\ parsed join, learned, 32B, oracle; clean-pool control & strict & \ref{app:t1} \\
+19 & T4a OWID images & pairs, bridge & zero-shot vs.\ 10-lineage split; joins; VLM schema 7B/32B; 32B reranker & strict & \ref{app:t4a} \\
+20 & T4a few-shot curve & pairs, bridge & $N$ = 0 / 2 / 5 / 10 OWID lineages & strict, CR & \ref{app:t4a} \\
+21 & Schema readers on relative axes & T4a, v1, WDI v1, OWID bridge & 7B, 32B, LoRA y-axis & recall, false positives & \ref{app:t4a} \\
+22 & Facet probe / head; encoder fine-tune & WDI v1, T4a, clean bridges & linear heads; OR combination; fine-tune $\pm$facet loss & facet recall, strict & \ref{app:t4a} \\
+23 & Hybrid fallback and cascade & T4a, clean bridges, T1 & two-stage hybrids vs.\ cascade, 7B/32B readers & strict, abstentions & \ref{app:cascade} \\
+24 & T4a $\times$ T1 & pairs, bridge & all selectors; few-shot & strict & \ref{app:t4a} \\
+25 & Frozen candidate pipeline & clean, T1, T4a, T4a$\times$T1 & 32B+LoRA schema, LoRA tables; 3 reader seeds & strict, answers & \ref{app:fused} \\
+26 & Visual first stage & 12 sets & keyword vs.\ BM25+ColQwen2 fused pools & ceiling, strict, answers & \ref{app:fused} \\
+27 & Second (house) renderer & pairs, bridge, $\pm$reworded & zero-shot; $N$=2; 3 reader seeds; 32B & strict, answers & \ref{app:house} \\
+28 & Dense charts & pairs, bridge, $\pm$reworded & zero-shot; $N$=2; 32B reranker; 3 reader seeds & strict, answers & \ref{app:dense} \\
+\multicolumn{6}{@{}l}{\textit{Answer accuracy and readers}}\\
+29 & Direct VLM reader (exp.\ G) & unemployment & Qwen2.5-VL 3B / 7B on images & answers & \ref{app:answers} \\
+30 & Derender-then-execute (DePlot, 7B) & v1, unemployment, OWID & top-2, learned, oracle, gold evidence & answers & \ref{app:answers} \\
+31 & Answers on bridges & v1, v2, OWID bridge & DePlot / 7B / 32B tables; ensembles & answers & \ref{app:answers} \\
+32 & Extraction diagnostics & v1 / v2 bridge charts & by chart type; prompt, 2$\times$ upscale, 32B & readable, median error & \ref{app:answers} \\
+33 & Readability upper bound & v1 bridge & oracle-valid sets ranked by true readability & answers & \ref{app:answers} \\
+34 & LoRA table reader & bridges, T4a & 3 seeds & cells within 5\%, answers & \ref{app:answers} \\
+35 & LLM answer parse; change-chart reading & T1, T4a$\times$T1, T4a & patterns vs.\ parse; index reading (post hoc) & answers & \ref{app:answers} \\
+36 & Dense value reading & dense & dense LoRA, 32B, 1.5$\times$, precise prompt, direct VLM & answers, cells & \ref{app:dense} \\
+37 & Question-conditioned reading & dense, all tracks, house & 7B / 32B / LoRA targeted; seeds; reworded & answers, needed cells & \ref{app:dense} \\
+\multicolumn{6}{@{}l}{\textit{Structure, cost and pending}}\\
+38 & Composable Recall, Alignment-F1 & 24 evaluation runs & every selector; few-shot & CR@$k$, A-F1 & \ref{app:cr} \\
+39 & Cost per stage & all & A100 timings & s/chart, ms/question & \ref{app:impl} \\
+40 & FRED (T4c) & -- & abandoned: \texttt{robots.txt} disallows chart images & -- & \ref{app:neg} \\
+41 & Human review & 51 edge cases, 89 paraphrases, 150 T4a & \emph{sheets built, not yet filled in} & agreement & \ref{app:next} \\
+\end{longtable}
+}
+
+%---------------------------------------------------------------------
+\section{Dataset construction, line by line}
+\label{app:data}
+
+\paragraph{Pipeline.} Every dataset is built by \texttt{python -m chord.cli render -{}-config configs/data/<name>.yaml}:
+\begin{enumerate}
+\item \textbf{Fetch.} Pinned snapshots with SHA-256 sidecars: WDI snapshot \texttt{wdi\_2026-10-22/23} (source version 2026-10-08); OWID snapshot \texttt{owid\_2026-10-23} (UNDP mean years of schooling, WHO age-standardized cardiovascular death rates); OWID grapher exports for T4a and dense (labour force participation, informal employment, survival to 65). Two OWID charts flagged as non-redistributable (HTTP 403) are excluded.
+\item \textbf{Normalize.} Rows to (entity ISO-3, year, value, unit, role, measure). Only ISO-3 entities (region aggregates such as \texttt{WB\_LAC} are dropped; a first T4a build that admitted them is kept as \texttt{\_INVALID\_regions}). Only series with no gaps in the window, so plotted values equal the CSV.
+\item \textbf{Lineage groups.} Disjoint groups of 3 countries (8 for dense) per indicator family, assigned to train/dev/test \emph{before} rendering. Holdout datasets assign whole families (unemployment) or publishers (OWID) to test.
+\item \textbf{Render originals.} Deterministic Matplotlib with a per-chart seed (byte-identical PNGs for the same rows and seed); randomized line/bar, legend placement, palette, title/caption presence and theme (one theme, \texttt{soft}, is reserved for the style holdout). Illegible renders are rejected.
+\item \textbf{Render twins.} One facet changed per twin: \texttt{time\_slice}, \texttt{entity\_drop}, \texttt{index\_normalize} (2016\,=\,100), \texttt{unit\_convert} (\% $\to$ fraction, months, per 1{,}000), \texttt{measure\_swap} (total instead of a role), \texttt{log\_display}, \texttt{chart\_type\_variant}. Bridge datasets replace \texttt{unit\_convert} with \texttt{entity\_split}: the male chart exists only as two complementary country subsets, and the full chart is withheld from retrieval.
+\item \textbf{Programs first.} Operations \texttt{aligned\_comparison}, \texttt{difference\_ratio}, \texttt{trend\_alignment} over 1--3 countries and 1--2 years. The answer is executed on rows; tied or rounding-sensitive questions are rejected. Text is generated last from templates.
+\item \textbf{Oracle labels.} For each question, every candidate set is labelled by executing the program on its displayed rows (per-role unions for bridges; conflicting values are invalid; only \emph{minimal} valid sets are positives). Pair labels record a reason (Table~\ref{tab:reasons}).
+\item \textbf{Leakage checks.} Splits are lineage-disjoint; pair labels and pool negatives use only charts of the question's split (regression-tested); public records raise on any private-field access.
+\end{enumerate}
+
+\begin{table}[H]
+\centering\small
+\caption{Every dataset (from \texttt{reports/dataset\_stats.json}). Charts include twins and, for bridges, the withheld full charts. All leakage checks pass.}
+\label{tab:alldata}
+\resizebox{\linewidth}{!}{\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+Dataset & Charts & Withheld & Charts tr/dev/test & Lineages & Questions tr/dev/test & 3-chart test & Rejected & Pair labels (valid) \\
+\midrule
+WDI v0 & 360 & -- & 252 / 54 / 54 & 40 & 311 / 69 / 66 & -- & 34 & 18{,}732 (3{,}612) \\
+WDI v1 & 1{,}080 & -- & 756 / 162 / 162 & 120 & 945 / 205 / 206 & -- & 84 & 56{,}952 (11{,}103) \\
+Unemployment holdout & 1{,}080 & -- & 612 / 108 / 360 & 120 & 770 / 131 / 455 & -- & 84 & 56{,}952 (11{,}103) \\
+\quad + \texttt{soft} theme & 1{,}080 & -- & 612 / 108 / 360 & 120 & 770 / 131 / 455 & -- & 84 & 56{,}952 (11{,}103) \\
+OWID publisher holdout & 1{,}600 & -- & 918 / 162 / 520 & 185 & 1{,}156 / 200 / 756 & -- & 108 & 82{,}656 (17{,}304) \\
+v1 bridge & 1{,}080 & 120 & 756 / 162 / 162 & 120 & 945 / 205 / 206 & 53 & 84 & 46{,}104 (3{,}984) \\
+v2 bridge & 1{,}764 & 196 & 1{,}242 / 261 / 261 & 196 & 1{,}552 / 328 / 334 & 85 & 138 & 75{,}276 (6{,}525) \\
+OWID bridge & 1{,}600 & 185 & 918 / 162 / 520 & 185 & 1{,}156 / 200 / 756 & 194 & 108 & 66{,}516 (6{,}219) \\
+T4a OWID grapher & 1{,}072 & -- & 689 / 108 / 275 & 128 & 882 / 136 / 440 & -- & 78 & 54{,}104 (9{,}867) \\
+T4a bridge & 1{,}120 & 128 & 699 / 108 / 313 & 128 & 882 / 136 / 440 & 113 & 78 & 46{,}896 (4{,}023) \\
+House renderer & 1{,}080 & -- & 684 / 108 / 288 & 120 & 855 / 136 / 365 & -- & 84 & 56{,}952 (10{,}622) \\
+House bridge & 1{,}080 & 120 & 684 / 108 / 288 & 120 & 855 / 136 / 365 & 95 & 84 & 46{,}104 (3{,}766) \\
+Dense 8$\times$10 & 600 & -- & 353 / 54 / 193 & 72 & 1{,}016 / 154 / 679 & -- & 95 & 67{,}825 (13{,}762) \\
+Dense bridge & 632 & 72 & 359 / 54 / 219 & 72 & 1{,}016 / 154 / 679 & 75 & 95 & 59{,}729 (6{,}033) \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{WDI v1 composition: charts by facet, questions by operation, and pair labels by kind and reason.}
+\label{tab:reasons}
+\begin{tabular}{@{}lr@{\hspace{2em}}lr@{\hspace{2em}}lr@{}}
+\toprule
+Charts by facet & & Pair labels by kind & & Pair labels by reason & \\
+\midrule
+original & 240 & gold $|$ valid & 1{,}356 & aligned entities and years (valid) & 11{,}103 \\
+each of 7 twin facets & 120 & twin $|$ valid & 5{,}057 & duplicate measure / role & 17{,}628 \\
+\cmidrule(r){1-2}
+Questions by operation & & twin $|$ invalid & 13{,}927 & measure definition mismatch & 10{,}848 \\
+aligned comparison & 351 & within lineage $|$ valid & 4{,}690 & missing required entity & 10{,}206 \\
+difference / ratio & 682 & within lineage $|$ invalid & 23{,}786 & missing required year & 4{,}068 \\
+trend alignment & 323 & cross-lineage topical $|$ invalid & 8{,}136 & normalized vs.\ absolute, no base & 3{,}879 \\
+ & & & & \textit{(valid sub-reasons)} converted unit & 4{,}068 \\
+ & & & & normalization ignored, scale-invariant & 969 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Stress tracks.}
+\textbf{T1 (reworded questions).} Phi-4 rewrites every dev and test question of WDI v1, the v1 bridge, the OWID holdout and the OWID bridge (later also T4a, house and dense). Prompt: keep every country and year, the computation, the groups and the subtraction order; describe the measure in your own words. Mechanical checks: same years, entity names verbatim, one question, changed, not much longer. A Phi-4 yes/no equivalence judge rejected 248 attempts; entity drops rejected 97. Up to 4 attempts; 1{,}338 of 1{,}367 distinct questions have an accepted paraphrase (15/206 WDI test questions keep their template text, 0/756 OWID). T1 is scored on evidence only, because some accepted paraphrases lose the subtraction direction.
+\textbf{T4a (OWID's own images).} Grapher exports (CC BY 4.0) parameterized by URL: \texttt{country=}, \texttt{time=}, \texttt{yScale=log}, \texttt{stackMode=relative} (``Change in\ldots'', ``+N\%''), \texttt{tab=discrete-bar}; the total chart for measure swap. Three families with complete 2016--2020 female/male data; 16 country triples per family; 48 grapher lineages. Train/dev: WDI life expectancy and unemployment (our renderer) plus, in the ``small split'' condition, 10 of 48 grapher lineages; dev stays WDI-only. Zero-shot control: \texttt{-{}-exclude-lineage-prefix owidg\_}. Decision rule fixed before the build.
+\textbf{House renderer.} Labour-force test charts in a style no reader, rule or model was built around: reworded titles and measure names, left-aligned title with subtitle, labels at line ends, no frame, relative charts as ``\% change from Y'' or ``Y\,=\,1.00'', single-year horizontal bars.
+\textbf{Dense.} OWID exports with 8 countries $\times$ 10 years (80 values per chart), labour force and survival to 65; readers and models unchanged; table budget 768 tokens; decision rule fixed before results.
+\textbf{FRED (T4c)} was built and abandoned: \texttt{robots.txt} disallows the chart-image endpoint.
+
+%---------------------------------------------------------------------
+\section{Implementation details and hyperparameters}
+\label{app:impl}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Component & Setting \\
+\midrule
+OCR & Qwen2.5-VL-3B-Instruct, frozen; transcript of all visible text. \\
+Image embedding & SigLIP2-so400m-patch16-512, frozen pooled embedding (B/256 and B/512 in ablations). \\
+Pair model & Input $[a,b,|a-b|,a\odot b,q]$ (5$d$) + 16-d operation embedding (+ $[t_a,t_b,|t_a-t_b|,t_a\odot t_b]$ of OCR-text embeddings); MLP 256--256--1, GELU, dropout 0.1; AdamW lr $10^{-3}$, $\le$60 epochs, early stop on dev AUPRC (patience 8); temperature and threshold fitted on dev. \\
+Pair selection & Exact enumeration of all pairs in the pool (190 at $k$=20); score $\alpha(r_i+r_j)+\beta\,\mathrm{compat}-\gamma\,\mathrm{red}$; $\beta\in\{0.25,\dots,8\}$ tuned on dev. \\
+Set model & Transformer encoder, $d$=256, 4 heads, 2 layers, FF 1{,}024, dropout 0.1, no positional encoding; question token = projected question embedding + operation embedding; chart token = image emb.\ $\oplus$ OCR-text emb.\ $\oplus$ 9 coverage features; AdamW lr $2\cdot10^{-4}$, gradient clip 1.0, patience 10 (v2 onwards). All 2- and 3-subsets of the pool scored exactly. \\
+Pool negatives & 30 extra sets per train/dev question from its top-40 (or top-50) pool, in-split only; even indices: gold with one chart swapped; odd: random 2/3-subsets (27{,}187 sets, 349 positive, on v1). \\
+Listwise / caption dropout & Softmax over a question's candidate sets~\citep{cao2007listnet}; caption dropout zeroes a chart's OCR-text embedding with probability $p$ (coverage features kept). \\
+GRPO (Stage C) & 16 sets sampled per question, rewards normalized within the group; reward = frozen reader correct (0/1) $-$ 0.1 per chart beyond two; exact KL to the initial model over enumerated candidates, weight 0.05; selection by dev mean reward. \\
+Encoder fine-tune & Last 4 SigLIP2 vision layers + post-norm + pooling head with the pair head; encoder lr $10^{-5}$, head $10^{-3}$, 64 pairs/step; 28--35 min, 34--48 GB. \\
+Retrieval & BM25 over visible title + caption + OCR; ColQwen2 (\texttt{vidore/colqwen2-v1.0-hf}, frozen); RRF $k_0$=60, depth 200. Dense retriever (negative): top 4 vision and 4/8 text layers, sigmoid loss. \\
+Derender & DePlot; Qwen2.5-VL-7B / 32B with a linearized-table prompt; LoRA table reader. \\
+Joins & Rule join: role/measure from the OCR title line, index marker from OCR, coverage from tables; scores 1 (minimal joinable), 0.75 (redundant member), 0. Parsed join: Qwen2.5-VL-7B text-only parse (measure, years, change), 21 ms/question batched. VLM schema: prompt v2 (``are the y-axis ticks levels or changes?''), chosen on train charts. \\
+LoRA readers & Qwen2.5-VL-7B, rank 16, $\alpha$=32, dropout 0.05, q/k/v/o projections, 2 epochs; schema reader 612 charts (7 min), table reader 611 charts (12 min); 3 seeds each. \\
+LLM reranker & Qwen2.5-VL 7B / 32B as a text LLM over OCR transcripts in BM25 order; v1 ``numbers only'' (24 tokens), v2 reason then \texttt{Answer:} (1{,}024 tokens); short replies padded in rank order and counted as fallbacks. \\
+Answer reader & LLM answer parse (operation from a list; dev operation 1.000, program 0.985) $\to$ tables $\to$ union by role $\to$ execute; tolerance $\max(0.1, 2\%)$ (lenient: $\max(0.5, 10\%)$). \\
+Statistics & Seeds 42/43/44; 95\% CIs by bootstrap over lineage groups; paired differences per seed. \\
+Hardware & One A100-SXM4-80GB node per allocation window; Python 3.10, torch 2.12, transformers 5.12. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Cost per stage (A100, from run records).}
+\begin{tabular}{@{}lr@{\hspace{3em}}lr@{}}
+\toprule
+Per chart (offline) & Time & Per question (online) & Time \\
+\midrule
+OCR, Qwen2.5-VL-3B & 0.53 s & Learned pair model & 2.5 ms \\
+SigLIP2-so400m embedding & 0.044 s & Join scoring + parse & 1--79 ms + 21 ms \\
+Table, Qwen2.5-VL-7B / DePlot & 0.78 / 0.60 s & Learned set model & 363 ms \\
+Table, Qwen2.5-VL-32B & 0.52 images/s, 68 GB & LLM reranker 32B & 10--19 s \\
+CPU OCR (RapidOCR) & 3.3 s & LLM reranker 7B & $\approx$2.5 s \\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent\emph{Interpretation.} Every path needs OCR, so the learned path saves only the derender step: 0.58 against 1.31 GPU-s per chart (2.3$\times$). The cost argument for learned compatibility is therefore weak on this benchmark; the LLM reranker is the expensive path.
+
+%---------------------------------------------------------------------
+\section{Full results, ablations and interpretation}
+
+\subsection{WDI v0: first proof, encoders, twins and diagnostics}
+\label{app:v0}
+\textbf{Setup.} 360 charts (80 originals + 7 twins each, life expectancy female/male/total), 40 lineage groups split 28/6/6, 446 questions (66 test), top-20 pools, $B$=2.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Method & BM25 pools & BM25 + OCR pools & Twin confusion (OCR pools) \\
+\midrule
+Independent top-2 & 0.242 & 0.288 & 0.000 \\
+MMR diversity & 0.424 & 0.227 & 0.258 \\
+Relevance + random edges & 0.303 & 0.348 & 0.167 \\
+Learned, SigLIP2-B/256 (+ OCR text) & \pmsd{0.455}{0.015} & \pmsd{0.439}{0.030} (\pmsd{0.540}{0.023}) & 0.101 (0.025) \\
+Learned, so400m/512 (+ OCR text) & \pmsd{0.586}{0.009} & \pmsd{0.879}{0.000} (\pmsd{0.924}{0.040}) & 0.000 (0.000) \\
+Ablation D: no twin negatives & \pmsd{0.348}{0.079} & \pmsd{0.429}{0.061} & 0.015 \\
+Oracle / pool ceiling & 0.591 / 0.591 & 1.000 / 1.000 & 0.000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lcc@{\hspace{3em}}lcccc@{}}
+\toprule
+Pair model & AUROC & AUPRC (base 0.19) & Twin density & 0 & 0.25 & 0.5 & 1.0 \\
+\midrule
+SigLIP2-B/256 & \pmsd{0.854}{0.009} & \pmsd{0.512}{0.015} & Top-2 & 0.803 & 0.606 & 0.303 & 0.288 \\
+SigLIP2-B/512 & \pmsd{0.950}{0.004} & \pmsd{0.848}{0.013} & MMR & 0.818 & 0.803 & 0.485 & 0.227 \\
+SigLIP2-so400m/512 & \pmsd{0.979}{0.002} & \pmsd{0.901}{0.007} & Learned & 0.833 & 0.970 & 0.970 & 0.924 \\
+so400m, no twin negatives & -- & \pmsd{0.300}{0.010} & Oracle & 0.848 & 1.000 & 1.000 & 1.000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent\emph{Interpretation.} (1)~OCR text in the pool is necessary: with visible text alone even the oracle is capped at 0.591, because 27/66 questions have no valid pair in the pool. (2)~Encoder resolution matters more than its size alone (B/256 $\to$ B/512 lifts AUPRC 0.51 $\to$ 0.85). (3)~Without twin negatives, rejection of dropped-country pairs falls from 0.89 to 0.74 and of chart-type duplicates from 0.95 to 0.40, and adding OCR text does not rescue it (0.263): \textbf{the twins, not the visible text, carry the compatibility signal}. (4)~Diagnostics: frozen SigLIP2 text$\to$image retrieval has gold recall@10 of 0.00--0.05 (random 0.028), yet the encoder recognizes chart type zero-shot (1.00) and a chart's nearest image neighbour is from its own lineage 93--97\% of the time at 512\,px (30\% at 256\,px); the bottleneck is the text tower reading small legend names. (5)~All 8 failures of the image-only so400m model (seed 42) are one error, the bar and log variants of the same female chart, all in one lineage group, which is why CIs must be clustered. (6)~OCR lists all legend countries for 96.1\% of charts but all axis years for only 43.6\%. (7)~At twin density 0, relevance is competitive (0.803 vs.\ 0.833); the learned model's advantage appears only with lookalikes, as RQ1 predicts.
+
+\subsection{WDI v1: mixed lineages, unseen topic and unseen theme}
+\label{app:v1}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Method (BM25+OCR, top-20) & WDI v1 (206 q, 18 groups) & Unseen topic (455 q, 40 groups) & Unseen topic + theme (455 q) \\
+\midrule
+Independent top-2 & 0.248 & 0.178 & 0.268 \\
+MMR diversity & 0.267 & 0.229 & 0.167 \\
+Relevance + random edges & 0.252 & 0.273 & 0.268 \\
+Learned, SigLIP2-B/256 + OCR & \pmsd{0.804}{0.011} & \pmsd{0.531}{0.075} & -- \\
+Learned, so400m/512 & \pmsd{0.896}{0.027} & \pmsd{0.892}{0.020} & \pmsd{0.883}{0.018} \\
+Learned, so400m/512 + OCR & \pmsd{0.903}{0.026} & \pmsd{0.886}{0.006} & \pmsd{0.897}{0.004} \\
+Ablation D (no twin negatives) & \pmsd{0.248}{0.000} & \pmsd{0.185}{0.002} & -- \\
+Oracle compatibility & 0.956 & 0.943 & 0.949 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent\emph{Interpretation.} Learned compatibility transfers to a measure, unit and value range never seen in training: paired $\Delta$ vs.\ top-2 is +0.71, and the worst seed's 95\% CI lower bound is +0.62. A new visual theme costs nothing (pair AUPRC 0.969 vs.\ 0.967), but the theme comes from the same renderer, so this is a mild shift. The pipeline (render, 2 encodes, OCR of 1{,}080 charts, 24 trainings, 4 evaluations) ran end to end in 62 minutes on one A100.
+
+\subsection{Publisher holdout, multi-publisher training and Stage A fine-tuning}
+\label{app:pub}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lcc@{\hspace{2.5em}}lcccc@{}}
+\toprule
+OWID test (756 q) & Strict & Twin conf. & Held-out family & Top-2 & WB only & + other OWID family & Oracle \\
+\midrule
+Top-2 & 0.372 & 0.315 & CVD (296 q) & 0.280 & \pmsd{0.579}{0.045} & \pmsd{0.726}{0.034} & 0.990 \\
+MMR & 0.394 & 0.340 & Schooling (460 q) & 0.430 & 0.630 & \pmsd{0.878}{0.064} & 1.000 \\
+Learned, image only & \pmsd{0.610}{0.026} & 0.075 & \multicolumn{5}{l}{\textit{with Stage A fine-tuning (last 4 layers):}} \\
+Learned + OCR text & \pmsd{0.498}{0.019} & 0.243 & All OWID, WB only & & 0.610 $\to$ \pmsd{0.781}{0.057} & & \\
+Ablation D & \pmsd{0.330}{0.009} & 0.266 & CVD & & & 0.726 $\to$ \pmsd{0.830}{0.084} & \\
+Oracle & 0.996 & 0.001 & Schooling & & & 0.878 $\to$ \pmsd{0.994}{0.004} & \\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent\emph{Interpretation.} Data from another publisher costs about 30 points (pair AUPRC 0.97 $\to$ 0.77); the dominant errors are wrong-country charts (114 entity mismatches). OCR-text features \emph{hurt} here, because OWID's wording (``women/men'', ``deaths per 100{,}000'') differs from WDI's. A second publisher's family in training recovers +0.15 and +0.25, and fine-tuning adds more on \emph{our} renderer (0.41 $\to$ 0.11 gap to oracle), with large seed variance (0.72--0.82); we report mean $\pm$ std rather than the best seed. The same fine-tuning collapses on OWID's own images (App.~\ref{app:t4a}).
+
+\subsection{Strong baselines: derender-then-join and LLM listwise reranking}
+\label{app:baselines}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Pairs (top-20) & WDI v1 & Unemployment & OWID \\
+\midrule
+Independent top-2 & 0.248 & 0.178 & 0.372 \\
+LLM 7B, numbers only (v1) & 0.398 & 0.365 & 0.234 \\
+LLM 7B, reason + answer (v2; fallbacks 10/31/43) & 0.728 & 0.730 & 0.655 \\
+LLM 32B, reason + answer (v2; fallbacks 10/26/68) & 0.927 & 0.914 & 0.886 \\
+Learned pair, image only / + OCR & 0.896 / 0.903 & 0.892 / 0.886 & 0.610 / 0.498 \\
+Rule join, DePlot tables & 0.976 & 0.985 & 0.993 \\
+Rule join, Qwen2.5-VL-7B tables & \textbf{1.000} & \textbf{0.998} & \textbf{0.999} \\
+Oracle compatibility ($\beta$=1; not a ceiling) & 0.956 & 0.943 & 0.996 \\
+\bottomrule
+\end{tabular}\\[4pt]
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Bridges: all / 2-chart / 3-chart & v1 bridge, $k$=50 & v2 bridge, $k$=80 & OWID bridge, $k$=40 \\
+\midrule
+Independent top-3 & 0.364 / 0.490 / 0.000 & 0.326 / 0.438 / 0.000 & 0.458 / 0.616 / 0.000 \\
+LLM 7B (v1) & 0.320 / 0.431 / 0.000 & 0.299 / 0.398 / 0.012 & 0.228 / 0.306 / 0.000 \\
+LLM 7B (v2; fallbacks 45/96/209) & 0.515 / 0.680 / 0.038 & 0.503 / 0.671 / 0.012 & 0.476 / 0.641 / 0.000 \\
+LLM 32B (v2; fallbacks 29/43/80) & 0.709 / 0.882 / 0.208 & 0.680 / 0.876 / 0.106 & 0.649 / 0.818 / 0.160 \\
+Best learned set model (3 seeds) & 0.828 / 0.869 / 0.711 & 0.835 / 0.874 / 0.722 & 0.857 / 0.906 / 0.715 \\
+Rule join, DePlot tables & 0.825 / 0.895 / 0.623 & 0.859 / 0.920 / 0.682 & 0.851 / 0.918 / 0.655 \\
+Rule join, 7B tables & \textbf{0.922 / 0.961 / 0.811} & \textbf{0.946 / 0.976 / 0.859} & \textbf{0.894 / 0.945 / 0.747} \\
+Rule join + learned fallback & 0.942 & 0.961 & 0.924 \\
+Oracle set & 0.942 / 0.974 / 0.849 & 0.961 / 0.984 / 0.894 & 0.931 / 0.957 / 0.856 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent\emph{Interpretation.} Explicit extraction plus hand-written rules solves the clean benchmark. Its verdicts are conservative: against the oracle on every Stage A pool pair, precision is 1.000 (both readers), and recall is 1.000 (7B, WDI), 0.927 (7B, OWID), 0.877 (DePlot, WDI) and 0.811 (DePlot, OWID), so misses track extraction quality. The rules were written knowing the twin families and templates, so it is a generous baseline; one fix (``Isle of Man'' read as the role ``man'') was found on WDI v1 test pools and is disclosed. The 32B reranker beats the learned pair model on every pair set with no training; scale, not prompting, closes the gap (7B v2: 0.73). On 3-chart questions even 32B rarely assembles a set; long candidate lists exhaust its token budget (28--29\% of 7B replies at $k\ge40$). A first 32B v1 run returned no parseable answer and is kept as \texttt{\_INVALID}.
+
+\subsection{Set models, pool depth and retrieval variants}
+\label{app:bridge}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lrcccc@{}}
+\toprule
+v1 bridge (206 test, 53 three-chart) & $k$ & All & 2-chart & 3-chart & Oracle 3-chart \\
+\midrule
+Learned pair, best pair & 20 & 0.655 & 0.882 & 0.000 & 0.434 \\
+Set model v1 (seeds 42/44; seed 43 collapsed) & 12 & 0.58 & 0.78 & 0.000 & 0.264 \\
+Set model v2 (stable training) & 20 & \pmsd{0.626}{0.010} & 0.778 & \pmsd{0.189}{0.019} & 0.434 \\
+Hybrid: pair for pairs, set v2 for triples & 20 & \pmsd{0.709}{0.005} & 0.882 & \pmsd{0.208}{0.019} & 0.434 \\
+Set model v3 (+ coverage) & 20 & \pmsd{0.762}{0.005} & 0.882 & 0.415 & 0.434 \\
+v3 + image-neighbour expansion 5$\times$2 & 30 & \pmsd{0.774}{0.003} & 0.878 & 0.472 & 0.491 \\
+v3, deeper pool & 30 & \pmsd{0.785}{0.002} & 0.869 & \pmsd{0.541}{0.022} & 0.660 \\
+v3, deeper pool & 40 & \pmsd{0.809}{0.008} & 0.869 & \pmsd{0.635}{0.039} & 0.774 \\
+v3 + pool negatives (in-split) & 40 & \pmsd{0.814}{0.030} & 0.867 & \pmsd{0.660}{0.033} & 0.774 \\
+v3 + pool negatives (top-40 pools) & 50 & \pmsd{0.828}{0.030} & 0.869 & \pmsd{0.711}{0.044} & 0.849 \\
+v3, no pool negatives & 50 & \pmsd{0.817}{0.015} & 0.869 & \pmsd{0.667}{0.066} & 0.849 \\
+pool negatives (top-40 pools) & 80 & \pmsd{0.828}{0.044} & 0.861 & \pmsd{0.736}{0.065} & 0.887 \\
+pool negatives (top-40 pools) & 100 & \pmsd{0.824}{0.052} & 0.854 & \pmsd{0.736}{0.065} & 0.887 \\
+RRF(BM25+OCR, trained dense retriever) & 20 & \pmsd{0.629}{0.019} & 0.69 & \pmsd{0.453}{0.065} & 0.623 \\
+\midrule
+v2 bridge (334 test, 85 three-chart): v3, BM25+OCR & 20 & \pmsd{0.721}{0.006} & 0.82 & \pmsd{0.431}{0.006} & 0.482 \\
+v2 bridge: set model v2 without coverage & 20 & \pmsd{0.577}{0.009} & 0.69 & 0.255 & 0.482 \\
+v2 bridge: pool negatives (top-50 pools) & 80 & \pmsd{0.835}{0.006} & 0.874 & \pmsd{0.722}{0.024} & 0.894 \\
+v2 bridge: pool negatives (top-50 pools) & 100 & \pmsd{0.841}{0.016} & 0.885 & \pmsd{0.714}{0.018} & 0.906 \\
+\midrule
+OWID bridge (756 test, 194 three-chart): v3 & 40 & \pmsd{0.833}{0.009} & 0.896 & \pmsd{0.653}{0.039} & 0.856 \\
+OWID bridge: + pool negatives & 40 & \pmsd{0.857}{0.013} & 0.906 & \pmsd{0.715}{0.030} & 0.856 \\
+OWID bridge: first run (role words matched WDI wording only) & 40 & 0.282 & 0.379 & 0.000 & 0.856 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.48\textwidth]{stageb_pool_depth_test}\hfill
+\includegraphics[width=0.48\textwidth]{stageb_pool_depth_v2_test}
+\caption{Set-model success and oracle ceiling against pool depth (v1 and v2 bridges, test, 3 seeds; from \texttt{scripts/make\_figures.py}).}
+\end{figure}
+
+\noindent\emph{Interpretation.} (1)~Pairwise models are blind to 3-chart questions by construction. (2)~Stable training (lr $2\cdot10^{-4}$, clip 1.0) moved set AUPRC from 0.13--0.18 to 0.51--0.55, and coverage features to 0.88--0.90; the set model then chooses the set size correctly 88\% of the time and no longer needs a separate pair model. (3)~At $k$=20 the learned 3-chart rate (0.415) is within 0.02 of the ceiling (0.434), so retrieval became the limit; deeper BM25 pools are the effective lever (3-chart 0.415 $\to$ 0.541 $\to$ 0.635 at $k$=20/30/40). (4)~Both datasets plateau (v1 about 0.83 from $k$=50, v2 about 0.84 from $k$=80); beyond $k$=80 the oracle stops rising and the learned-to-oracle 3-chart gap (0.15--0.19) is the set model's discrimination. The stop rule (stop when 2-chart drops by more than 0.01 or 3-chart gains less than 0.01 per step) ended both sweeps. (5)~Negative retrieval results: a trained dense retriever raised the dev ceiling (0.059 $\to$ 0.19) but test stayed at 0.058 (945 training questions are too few); fused with BM25 it lifts the 3-chart ceiling (0.434 $\to$ 0.623) but displaces good BM25 candidates (2-chart 0.882 $\to$ 0.69). Per-country query decomposition drops the 3-chart ceiling at $k$=20 to 0.00. (6)~The OWID-bridge first run failed because coverage features recognized only ``female/male'' while OWID titles say ``women/men''; the lexicon was extended \emph{after} seeing the test result (WDI features byte-identical, so no WDI number changed). (7)~A fine-tuned encoder does not help the set model (0.759 vs.\ 0.762). (8)~At $k$=20, the 49 remaining v1 errors (seed 42) are 35 retrieval failures shared with the oracle, 8 same-measure sets and 6 sets with an irrelevant chart.
+
+\subsection{Stage B training variants and Stage C (GRPO)}
+\label{app:stagec}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Set model (3 seeds) & Clean v1 bridge & Clean OWID bridge & T4a bridge, zero-shot & T4a bridge, $N$=2 \\
+\midrule
+Pool-negative baseline & \pmsd{0.828}{0.030} & \pmsd{\textbf{0.857}}{0.013} & \pmsd{0.243}{0.226} & \pmsd{0.471}{0.025} \\
++ listwise loss, relevance-only negatives & \pmsd{\textbf{0.851}}{0.015} & \pmsd{0.854}{0.004} & \pmsd{0.212}{0.058} & \pmsd{\textbf{0.716}}{0.145} \\
++ caption dropout & \pmsd{0.835}{0.022} & \pmsd{0.844}{0.004} & \pmsd{0.170}{0.090} & \pmsd{0.480}{0.049} \\
++ both & \pmsd{0.841}{0.012} & \pmsd{0.850}{0.011} & \pmsd{0.218}{0.092} & \pmsd{0.639}{0.126} \\
+GRPO from the baseline (Stage C) & \pmsd{0.819}{0.028} & \pmsd{0.850}{0.013} & \pmsd{0.089}{0.029} & not trained \\
+Oracle / top-3 & 0.942 / 0.364 & 0.931 / 0.458 & 1.000 / 0.280 & 1.000 / 0.280 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent\emph{Interpretation.} The listwise loss helps on the v1 bridge and most with a few labels, but with a large seed spread; caption dropout does not help. GRPO does not help and hurts zero-shot transfer; its dev reward barely moved during training, consistent with answers being reader-bound (App.~\ref{app:answers}): a reward from a noisy reader adds little signal beyond the oracle labels. None of these variants fixes zero-shot set transfer to real charts (RQ4 is negative so far).
+
+\subsection{T1: reworded questions}
+\label{app:t1}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+T1 test, strict (bridges: all / 2-chart / 3-chart) & WDI v1 pairs & OWID pairs & v1 bridge & OWID bridge \\
+\midrule
+Clean track: rule join (7B tables) & 1.000 & 0.999 & 0.922 / 0.961 / 0.811 & 0.894 / 0.945 / 0.747 \\
+T1: top-2 / top-3 & 0.117 & 0.265 & 0.175 & 0.323 \\
+T1: learned + OCR (3 seeds) & \pmsd{0.531}{0.030} & \pmsd{0.422}{0.022} & \pmsd{0.524}{0.118} / 0.538 / 0.484 & \pmsd{0.790}{0.015} / 0.849 / 0.618 \\
+T1: learned, image only & \pmsd{0.492}{0.007} & \pmsd{0.585}{0.052} & -- & -- \\
+T1: rule join & 0.359 & 0.393 & 0.354 / 0.333 / 0.415 & 0.329 / 0.390 / 0.155 \\
+T1: rule join + 7B question parse & \textbf{0.709} & \textbf{0.996} & \textbf{0.718} / 0.778 / 0.547 & \textbf{0.886} / 0.927 / 0.768 \\
+T1: DePlot-table join + parse & 0.694 & 0.989 & 0.617 / 0.699 / 0.377 & 0.848 / 0.907 / 0.675 \\
+T1: LLM 32B (v2) & 0.646 & 0.893 & 0.549 / 0.686 / 0.151 & 0.653 / 0.827 / 0.149 \\
+T1: parsed join + learned fallback & 0.709 & 0.996 & 0.728 & 0.913 \\
+T1: oracle & 0.587 & 0.947 & 0.733 / 0.784 / 0.585 & 0.925 / 0.947 / 0.861 \\
+T1: any valid set in the BM25+OCR pool & 0.714 & 0.996 & 0.733 & 0.925 \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{Retrieval-controlled: reworded text, pools from the clean question}} \\
+Learned + OCR (pair / pool-negative set) & \pmsd{0.895}{0.030} & \pmsd{0.512}{0.031} & \pmsd{0.736}{0.150} & \pmsd{0.780}{0.005} \\
+Learned pair, image only & \pmsd{0.888}{0.026} & \pmsd{0.614}{0.016} & -- & -- \\
+Rule join / + parse & 0.500 / 0.990 & 0.491 / 0.999 & 0.442 / 0.913 & 0.377 / 0.894 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent\emph{Interpretation.} Rewording breaks only the hand-written \emph{question} rules: concept words survive in only 73/206 WDI and 137/756 OWID test questions, while the 7B parser gets the measure right on 203/206 and change/no change on 206/206. With the parser, the join sits at the retrieval ceiling. Once retrieval is controlled, pair models are paraphrase-invariant (0.895 vs.\ 0.903 clean), but set models lose 0.08--0.09 because their coverage features read the question's wording. Keyword retrieval is the real T1 bottleneck (WDI ceiling 1.000 $\to$ 0.714), which ColQwen2 fusion removes (App.~\ref{app:fused}).
+
+\subsection{T4a: OWID's own images, schema readers, facets and encoder fine-tuning}
+\label{app:t4a}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}llcc@{}}
+\toprule
+Method (keyword pools) & Saw OWID charts & Pairs & Bridge (all / 2 / 3-chart) \\
+\midrule
+Top-2 / top-3 & -- & 0.084 & 0.280 / 0.376 / 0.000 \\
+Learned pair, image only, zero-shot & no & \pmsd{0.925}{0.040} & -- \\
+Learned pair + OCR, zero-shot & no & \pmsd{0.811}{0.055} & -- \\
+Learned set, pool negatives, zero-shot (seeds 0.138 / 0.560 / 0.150) & no & -- & \pmsd{0.243}{0.226} \\
+Learned set, image only, zero-shot & no & -- & \pmsd{0.352}{0.066} / 0.486 / 0.118 \\
+Learned, small split (image-only pair / pool-neg.\ set) & 10 lineages & \pmsd{0.968}{0.002} & \pmsd{0.915}{0.013} / 0.975 / 0.743 \\
+Rule join, 7B tables, frozen rules & no & 0.632 & 0.641 / 0.651 / 0.611 \\
+Rule join + 7B parse, frozen (pre-registered reference) & no & 0.373 & 0.327 / 0.440 / 0.000 \\
+DePlot join + parse, frozen & no & 0.411 & 0.377 / 0.483 / 0.071 \\
+Parsed join + post-hoc ``Change in'' rule & rule after errors & 0.968 & 0.986 / 0.991 / 0.973 \\
+LLM 32B (v2; 103 / 83 fallbacks) & no & 0.700 & 0.600 / 0.765 / 0.124 \\
+VLM-schema join, 7B reader & no (prompt from train) & 0.784 & 0.798 / 0.823 / 0.726 \\
+VLM-schema join, 32B reader & no & 0.927 & 0.957 \\
+Oracle & -- & 0.982 & 1.000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\resizebox{\linewidth}{!}{\begin{tabular}{@{}lcc@{\hspace{3em}}lcc@{}}
+\toprule
+Relative charts read as relative & OWID ``Change in'' (A / B) & Our ``index'' (v1 br.\ / WDI v1 / OWID br.) & Encoder (T4a pairs) & Strict & OWID rel.\ recall \\
+\midrule
+Qwen2.5-VL-7B & 48/48, 48/48 (29/31 FP) & 35/120, 33/120, 80/185 & Frozen, zero-shot & 0.925 & -- \\
+Qwen2.5-VL-32B & 48/48, 48/48 (21/21 FP) & 23/120, 22/120, 32/185 & Fine-tuned, pair loss & 0.429 & -- \\
+LoRA 7B schema reader & 48/48 (+80 FP) & 120/120, --, 185/185 (0 FP) & + facet loss & 0.200 & 0/38 \\
+Linear facet head, image only & 9/38 (zero-shot) & 18/18 (WDI v1 test) & + facet loss, $N$=2 & 0.766 & 27--38/38 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+T4a $\times$ T1 (reworded), strict & Pairs, 7B reader & Pairs, 32B reader & Bridge, 7B reader & Bridge, 32B reader \\
+\midrule
+Oracle & 0.932 & 0.932 & 0.955 & 0.955 \\
+Learned alone, zero-shot (pair / image-only set / pool-neg.\ set) & 0.902 & 0.902 & 0.219 / 0.266 & 0.219 / 0.266 \\
+Learned alone, $N$=2 & 0.892 & 0.892 & 0.379 & 0.379 \\
+VLM-schema join & 0.591 & 0.891 & 0.605 & 0.911 \\
+Cascade, zero-shot learned & 0.916 & 0.930 & 0.646 / 0.707 & 0.914 / 0.914 \\
+Cascade, $N$=2 & 0.915 & 0.929 & 0.816 & 0.910 \\
+Parsed join (frozen reference) / rule join & 0.332 / 0.111 & & 0.314 / 0.120 & \\
+LLM 32B / top-2 & 0.723 / 0.064 & & 0.566 / 0.075 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent\emph{Interpretation.} (1)~Under the pre-registered rule, learned pairs win on T4a (0.925 vs.\ 0.373) and sets do not (0.243). The whole join gap is one convention: OWID's ``Change in'' charts are accepted as absolute (75 such errors with frozen rules, 267 after parsing, because ``change'' becomes a question word). The parser itself is right on all 440 questions. (2)~Set-model collapse is not a filtering artefact: zero-shot training kept exactly the 90{,}825 non-grapher sets, and all seeds reach 0.93--0.95 dev AUPRC; image-only set models collapse too, so 3-chart assembly simply does not transfer to a new renderer zero-shot. (3)~VLM schema readers adapt automatically, but each fails on a different renderer: frozen VLMs miss our index axes (a prompt-semantics miss, worse at 32B), while the LoRA reader and the linear facet head read them and miss nothing on OWID that matters. An early prompt (``absolute or relative?'') called all 304 absolute OWID charts relative; prompt v2 was chosen on train charts (77/77 OWID, 71/80 WDI). (4)~Fine-tuning the encoder destroys transfer, and the facet loss makes it worse; only the frozen embedding transfers to a new renderer. (5)~The facet head OR the frozen VLM (untuned) takes the cascade to the oracle on both clean bridges (0.942 / 0.931) without changing T4a; the OR rule was chosen after seeing replace-mode results, so it is a candidate, not a pre-registered result. (6)~On T4a $\times$ T1, more labels do not close bridges: the set model alone reaches 0.731 ($N$=5) and 0.701 ($N$=10); the 7B cascade 0.860 / 0.842; the 32B cascade 0.926 / 0.922.
+
+\subsection{Extraction with a learned fallback: two-stage hybrids vs.\ cascade}
+\label{app:cascade}
+\begin{table}[H]
+\centering\small
+\resizebox{\linewidth}{!}{\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Test strict (3 learned seeds) & Join alone & No joinable set & Learned alone & Rule + learned & VLM + learned & Cascade \\
+\midrule
+Clean WDI v1 pairs & 1.000 / 0.913 & -- & 0.903 & \textbf{1.000} & 0.913 & \textbf{1.000} \\
+Clean v1 bridge & 0.922 / 0.718 & 16 / 11 & 0.828 & \textbf{0.942} & 0.718 & 0.922 \\
+Clean OWID bridge & 0.894 / 0.812 & 87 / 34 & 0.857 & \textbf{0.924} & 0.816 & 0.922 \\
+T4a pairs, zero-shot & 0.632 / 0.784 & 175 / 101 & 0.925 & 0.957 & \textbf{0.961} & \textbf{0.961} \\
+T4a pairs, $N$=2 & & & 0.944 & 0.960 & \textbf{0.971} & \textbf{0.971} \\
+T4a bridge, zero-shot (image-only / pool-neg.\ set) & 0.641 / 0.798 & 167 / 92 & 0.352 / 0.243 & 0.722 / 0.743 & \textbf{0.841 / 0.864} & \textbf{0.841 / 0.864} \\
+T4a bridge, $N$=2 & & & 0.471 & 0.940 & \textbf{0.975} & \textbf{0.975} \\
+Clean OWID pairs (image-only pair) & & & 0.610 & \textbf{0.999} & 0.919 & \textbf{0.999} \\
+T1 WDI pairs (parsed join + learned: 0.709) & 0.359 & 141 & 0.531 & 0.558 & 0.631 & 0.665 \\
+T1 OWID pairs (parsed join: 0.996) & 0.393 & 619 & 0.585 & 0.649 & 0.943 & 0.947 \\
+T1 v1 bridge (parsed join + learned: 0.728) & 0.354 & 144 & 0.524 & 0.576 & 0.563 & 0.665 \\
+T1 OWID bridge (parsed join + learned: 0.913) & 0.329 & 632 & 0.790 & 0.818 & 0.828 & 0.844 \\
+T4a pairs, \emph{32B} reader (VLM join 0.927) & & 14 & 0.925 & & 0.981 & \textbf{0.982} \\
+T4a bridge, \emph{32B} reader (VLM join 0.957) & & 6 & 0.243 & & 0.958 & \textbf{0.986} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+\noindent\emph{Interpretation.} ``Join alone'' and ``no joinable set'' are given as rule / VLM join. (1)~The two components fail on different questions, so a gate on the join's own score (fixed on the synthetic bridges before T4a) recovers most of the gap with no labels. (2)~A fallback only helps an extraction stage that abstains when unsure: the frozen parsed join abstains on 6--8/440 T4a questions (0.373 $\to$ 0.386), and the 7B VLM join on our renderer is confidently wrong (twin confusion 0.233 vs.\ 0.029 for the rule join; 11/206 abstentions). (3)~No order wins everywhere: putting the parsed join first would fix T1 but break T4a. The cascade is never more than 0.02 below the better two-stage hybrid, while each hybrid loses 0.10--0.20 on one track. The order was chosen after seeing the sg033 runs, so T4b is its first real test. (4)~With the 32B reader, the learned stage decides almost nothing (14 and 6 abstentions) and adds at most 0.03. (5)~As real selectors (\texttt{-{}-hybrid-fallback}, \texttt{-{}-hybrid-cascade}) both reproduce these row analyses exactly.
+
+\subsection{Frozen candidate pipeline and the visual first stage}
+\label{app:fused}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Test & Pool ceiling, keyword $\to$ fused & Cascade, keyword $\to$ fused & Top-2 (fused) & Answers (gold) \\
+\midrule
+Clean WDI v1 pairs & 1.000 $\to$ 1.000 & 1.000 $\to$ 1.000 & 0.282 & 0.786 (0.748) \\
+Clean OWID pairs & 0.999 $\to$ 1.000 & 0.999 $\to$ 1.000 & 0.378 & 0.724 (0.728) \\
+Clean v1 bridge & 0.942 $\to$ 0.942 & 0.942 $\to$ 0.942 & 0.214 & 0.712 (0.738) \\
+Clean OWID bridge & 0.931 $\to$ 0.967 & 0.931 $\to$ 0.967 & 0.344 & 0.698 (0.745) \\
+T1 WDI pairs & 0.714 $\to$ 1.000 & 0.714 $\to$ 1.000 & 0.296 & 0.762 (0.748) \\
+T1 OWID pairs & 0.996 $\to$ 1.000 & 0.996 $\to$ 1.000 & 0.377 & 0.720 (0.728) \\
+T1 v1 bridge & 0.733 $\to$ 0.956 & 0.733 $\to$ 0.956 & 0.267 & 0.715 (0.738) \\
+T1 OWID bridge & 0.925 $\to$ 0.950 & 0.925 $\to$ 0.950 & 0.324 & 0.690 (0.745) \\
+T4a pairs & 0.982 $\to$ 1.000 & 0.981 $\to$ 1.000 & 0.184 & 0.670 (0.686) \\
+T4a bridge & 1.000 $\to$ 0.998 & 0.986 $\to$ 0.986 & 0.189 & 0.702 (0.691) \\
+T4a $\times$ T1 pairs & 0.934 $\to$ 0.998 & 0.930 $\to$ 0.998 & 0.236 & 0.693 (0.686) \\
+T4a $\times$ T1 bridge & 0.955 $\to$ 1.000 & 0.923 $\to$ 0.975 & 0.270 & 0.709 (0.691) \\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent\emph{Interpretation.} The frozen candidate pipeline (32B schema reader + LoRA y-axis, LoRA tables in the join and the reader, zero-shot learned fallback; every component trained only on synthetic provenance) reaches the oracle or the pool ceiling on every keyword-pool track. Three reader seeds give identical strict success on Stage A sets (1.000 / 0.999 / 0.714 / 0.996) and cascade answers 0.762$\pm$0.013, 0.721$\pm$0.010, 0.453$\pm$0.016, 0.621$\pm$0.012. ColQwen2 fusion lifts the ceiling where keyword retrieval breaks, and selectors without compatibility stay low on the new pools (top-2 0.18--0.38), so the pools did not make the task trivial. ColQwen2's own top-2 scores only 0.364 on T1 WDI: it finds candidates, not composable sets.
+
+\subsection{Second (house) renderer}
+\label{app:house}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+Test strict (365 q each) & Ceiling & Top-2 & Rule join & + parse & Learned, zero-shot & Candidate join & Cascade & Oracle \\
+\midrule
+Pairs, keyword & 0.792 & 0.258 & 0.258 & 0.745 & 0.137 & 0.781 & 0.781 & 0.622 \\
+Pairs, fused & 0.975 & 0.384 & 0.384 & 0.795 & 0.415 & 0.945 & \textbf{0.960} & 0.953 \\
+Sets, keyword & 0.795 & 0.110 & 0.110 & 0.471 & 0.067 & 0.641 & 0.642 & 0.795 \\
+Sets, fused & 0.981 & 0.296 & 0.296 & 0.603 & 0.205 & 0.970 & \textbf{0.970} & 0.981 \\
+Reworded pairs, fused & 0.992 & 0.411 & 0.411 & 0.784 & 0.688 & 0.984 & \textbf{0.984} & 0.986 \\
+Reworded sets, fused & 0.981 & 0.373 & 0.373 & 0.584 & 0.352 & 0.970 & \textbf{0.970} & 0.981 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\noindent\emph{Interpretation.} The learned pair model, which transferred to OWID's renderer (0.925), falls to 0.137--0.415 here, so zero-shot transfer is renderer-specific; why the two renderers differ is not established. Two labelled lineages recover pairs to 0.770 and sets to 0.775 (seeds 0.704--0.836), still below the candidate join (0.945 / 0.970); the cascade does not change (0.964 / 0.970). The relative charts were easy for every reader (7B 35/40, 32B and LoRA 40/40), so this track stresses titles and layout. Over three reader seeds the cascade scores 0.949--0.960 (pairs) and 0.964--0.970 (sets), with answers 0.738--0.774 on pairs (gold 0.808--0.858) and 0.762--0.781 on sets (gold 0.811--0.844). 32B reranker (keyword): 0.745 pairs, 0.710 sets (3-chart 0.326).
+
+\subsection{Dense charts, dense value reading and question-conditioned reading}
+\label{app:dense}
+\begin{table}[H]
+\centering\small
+\resizebox{\linewidth}{!}{\begin{tabular}{@{}lcccc@{\hspace{2em}}lcc@{}}
+\toprule
+Strict (679 q each) & Pairs kw & Pairs fused & Sets kw & Sets fused & Answers, fused (adapted / 7B) & Pairs & Sets \\
+\midrule
+Pool ceiling = oracle & 0.982 & 0.999 & 1.000 & 1.000 & Reference charts & 0.551 / 0.485 & 0.568 / 0.508 \\
+Top-2 (top-3 on sets) & 0.152 & 0.181 & 0.455 & 0.480 & Cascade, zero-shot & 0.548 / 0.477 & 0.582 / 0.487 \\
+Rule join / + parse & 0.486 / 0.465 & 0.532 / 0.457 & 0.499 / 0.440 & 0.502 / 0.439 & Learned, zero-shot & 0.524 / 0.479 & 0.160 / 0.128 \\
+Learned, zero-shot / $N$=2 & 0.920 / 0.953 & 0.973 / 0.976 & 0.161 / 0.540 & 0.186 / 0.565 & & & \\
+Candidate join & 0.972 & 0.990 & 0.963 & 0.965 & & & \\
+Cascade, zero-shot / $N$=2 & 0.980 / 0.980 & \textbf{0.996} / 0.996 & 0.963 / 0.983 & 0.964 / \textbf{0.988} & & & \\
+\bottomrule
+\end{tabular}}\\[4pt]
+\resizebox{\linewidth}{!}{\begin{tabular}{@{}lccc@{\hspace{2em}}lcc@{}}
+\toprule
+Reference-chart answers, fused & Pairs & Sets & Cells $\le$5\% & Targeted reading (frozen) & Pairs & Sets \\
+\midrule
+7B, unadapted & 0.485 & 0.508 & 0.587 & Bar: LoRA 15-value reader, full table & 0.551 & 0.568 \\
+LoRA from 15-value charts (3 seeds) & 0.557 & 0.573 & 0.573 & 7B targeted & \textbf{0.571} & \textbf{0.604} \\
+LoRA from dense charts (3 seeds) & 0.545 & 0.579 & 0.604 & \quad paired vs.\ bar & +0.021 [$-$0.016, 0.058] & +0.035 [0.004, 0.065] \\
+32B, unadapted & 0.470 & 0.489 & 0.550 & \quad needed cells within 5\% & 0.644 $\to$ 0.798 & 0.677 $\to$ 0.848 \\
+7B, 1.5$\times$ resolution & 0.480 & 0.524 & 0.598 & 32B targeted & 0.552 & 0.551 \\
+7B, ``precise'' prompt & 0.513 & 0.517 & 0.593 & LoRA targeted & 0.564 & 0.608 \\
+Direct VLM answer, 32B / 7B & 0.482 / 0.443 & 0.489 / 0.446 & -- & Lenient grade (post hoc), 7B targeted & 0.651 & 0.688 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+\noindent\emph{Interpretation.} (1)~Selection does not degrade with density (cascade 0.996 / 0.964 fused); answers do (0.55--0.58 vs.\ 0.69 on T4a), consistent with the hypothesis for value reading, although the comparison is between tracks with different concepts. (2)~The learned-side rule is narrowly not met: the cascade with an $N$=2 fallback on sets scores 0.988 against the candidate join's 0.965 [0.937, 0.988], at the CI's upper bound, though better on all three seeds. (3)~No adaptation, size, resolution or prompt fixes dense reading: about 60\% of cells are read within 5\% by every reader. (4)~Reading only the cells a question needs fixes most of the cell reading (0.64 $\to$ 0.80) and clears the bar on bridges only, so the pre-registered rule (both stages) is not met. What still caps answers is the 2\% tolerance on 196/679 ``gap'' questions (about $\pm$0.23 points on an 11-point gap). (5)~Targeting is dense-specific: on clean tracks it \emph{costs} 0.04--0.07 (LoRA 0.01--0.05), on T4a and the house renderer nothing (a prediction written before the house run held). Every non-dense chart has $\le$3 transcribed series and dense charts 4 or 8, so a series-count router is the natural design, but its threshold was seen post hoc.
+
+\subsection{Composable Recall@$k$ and Alignment-F1}
+\label{app:cr}
+\begin{table}[H]
+\centering\small
+\resizebox{\linewidth}{!}{\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Track (fused pools unless stated) & Ref.\ set in pool & CR top-2 & CR learned & CR VLM join & CR cascade & A-F1 join & A-F1 cascade \\
+\midrule
+Clean WDI v1 pairs & 1.000 & 0.010 & 0.984 & 1.000 & 1.000 & 1.000 & 1.000 \\
+Clean OWID pairs & 1.000 & 0.028 & 0.271 & 1.000 & 1.000 & 0.959 & 0.959 \\
+T1 WDI / OWID pairs & 1.000 / 1.000 & 0.010 / 0.049 & 0.926 / 0.231 & 1.000 / 1.000 & 1.000 / 1.000 & 1.000 / 0.959 & 0.958 / 0.952 \\
+T4a pairs / $\times$ T1 & 1.000 / 0.998 & 0.009 / 0.000 & 0.515 / 0.542 & 0.920 / 0.916 & 0.982 / 0.945 & 0.937 / 0.937 & 0.940 / 0.880 \\
+Dense pairs / $\times$ T1 & 0.999 / 0.999 & 0.105 / 0.006 & 0.854 / 0.834 & 0.988 / 0.988 & 0.992 / 0.990 & 0.940 / 0.939 & 0.937 / 0.915 \\
+House pairs / $\times$ T1 & 0.975 / 0.992 & 0.041 / 0.005 & 0.283 / 0.403 & 0.967 / 0.984 & 0.957 / 0.984 & 0.958 / 0.991 & 0.945 / 0.984 \\
+Clean v1 / OWID bridge & 0.942 / 0.967 & 0.005 / 0.008 & 0.798 / 0.827 & 0.942 / 0.967 & 0.942 / 0.967 & 0.981 / 0.943 & 0.942 / 0.925 \\
+T1 v1 / OWID bridge & 0.956 / 0.950 & 0.000 / 0.009 & 0.694 / 0.635 & 0.956 / 0.950 & 0.956 / 0.950 & 0.982 / 0.937 & 0.914 / 0.902 \\
+T4a bridge / $\times$ T1 & 0.998 / 1.000 & 0.000 / 0.000 & 0.077 / 0.053 & 0.939 / 0.941 & 0.977 / 0.931 & 0.952 / 0.956 & 0.958 / 0.912 \\
+Dense bridge / $\times$ T1 & 1.000 / 1.000 & 0.006 / 0.000 & 0.163 / 0.127 & 0.963 / 0.963 & 0.969 / 0.943 & 0.922 / 0.923 & 0.908 / 0.888 \\
+House bridge / $\times$ T1 & 0.981 / 0.981 & 0.000 / 0.000 & 0.000 / 0.000 & 0.970 / 0.970 & 0.970 / 0.970 & 0.984 / 0.984 & 0.970 / 0.970 \\
+\midrule
+Few-shot CR@pool (learned alone) & \multicolumn{2}{c}{zero-shot} & \multicolumn{2}{c}{$N$=2} & \multicolumn{3}{c}{$N$=5} \\
+T4a pairs / bridge (keyword) & \multicolumn{2}{c}{0.483 / 0.077} & \multicolumn{2}{c}{0.857 / 0.309} & \multicolumn{3}{c}{0.898 / 0.686} \\
+House pairs / bridge (fused) & \multicolumn{2}{c}{0.283 / 0.000} & \multicolumn{2}{c}{0.874 / 0.569} & \multicolumn{3}{c}{n/a} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+\noindent\emph{Definitions} (fixed before any result; the team may revise them). \textbf{Composable Recall@$k$}: a question counts when some reference set (gold or oracle-verified alternate) lies in the method's first $k$ candidates, is accepted by its own scorer (join score $>$0, or learned $P \ge$ the stored dev threshold), and every twin-corrupted copy in those $k$ is rejected. \textbf{Alignment-F1}: the join's plan (required (role, entity, year) cell $\to$ supplying chart) against the reference cells. \emph{Interpretation.} RQ1 holds by about 90 points on every track. The join's plans read the right cells (A-F1 0.92--1.00). Learned models rank correctly but are not calibrated off-domain (e.g.\ T4a pairs: CR 0.515 against strict 0.993--1.000 for the same models on fused pools), so ``calibrated scores as graph-edge weights'' from the proposal does not transfer zero-shot. Caveats: entity names match by \texttt{difflib} ratio $\ge$0.75 (added for ``Cape Verde''/``Cabo Verde'' after the first T4a bridge run; both earlier runs are kept as \texttt{\_INVALID}), and the plan is computed post hoc.
+
+\subsection{Answer accuracy and readers}
+\label{app:answers}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lccc@{\hspace{2em}}lcc@{}}
+\toprule
+Pairs, DePlot reader & WDI v1 & Unemp. & OWID & Direct VLM reader (exp.\ G), unemp. & 3B & 7B \\
+\midrule
+Top-2 & 0.146 & 0.112 & 0.242 & Gold evidence & 0.459 & 0.477 \\
+Learned (seed 42) & 0.573 & 0.514 & 0.381 & Top-2 & 0.424 & 0.451 \\
+Oracle-compatible & 0.583 & 0.503 & 0.557 & Learned & 0.426 & 0.475 \\
+Gold evidence & 0.563 & 0.424 & 0.589 & Oracle & 0.402 & 0.453 \\
+\midrule
+Pairs, 7B table reader & & & & Bridges, 7B tables & v1 & v2 \\
+\midrule
+Top-2 & 0.160 & 0.136 & 0.239 & Top-2 & 0.155 & 0.165 \\
+Learned & 0.630 & 0.671 & 0.435 & Learned set ($k$=50 / 80) & 0.550 & 0.599 \\
+Learned, fine-tuned & -- & -- & 0.507 & Oracle set & 0.607 & 0.623 \\
+Oracle-compatible & 0.655 & 0.666 & 0.639 & Gold (7B / 32B / DePlot) & 0.718 / 0.665 / 0.617 & 0.728 / 0.689 / 0.620 \\
+Gold evidence & 0.670 & 0.701 & 0.642 & & & \\
+\bottomrule
+\end{tabular}\\[4pt]
+\resizebox{\linewidth}{!}{\begin{tabular}{@{}lcc@{\hspace{2em}}lcccc@{}}
+\toprule
+Charts read within 5\% (v1 bridge) & DePlot & 7B & LoRA tables, 3 seeds & v1 bridge & OWID bridge & T4a pairs & T4a bridge \\
+\midrule
+All charts & 0.46 & 0.49 & Gold: 7B $\to$ LoRA & 0.718 $\to$ 0.764 & 0.667 $\to$ 0.747 & 0.659 $\to$ 0.694 & 0.680 $\to$ 0.699 \\
+Line, 1 series & 0.72 & 0.83 & Cascade: 7B $\to$ LoRA & 0.613 $\to$ 0.727 & 0.633 $\to$ 0.682 & -- & 0.645 $\to$ 0.663 \\
+Line, 3 series & 0.47 & 0.47 & Cells within 5\% & 0.798 $\to$ 0.921 & 0.798 $\to$ 0.908 & \multicolumn{2}{c}{OWID: 0.837 $\to$ 0.802} \\
+Log axis & 0.30 & 0.38 & \multicolumn{5}{l}{\textit{LLM answer parse (keyword pools): T1 OWID 0.630 $\to$ 0.731; T1 WDI 0.471 $\to$ 0.544;}} \\
+Grouped bars & 0.24 & 0.31 & \multicolumn{5}{l}{\textit{T1 bridges 0.513 $\to$ 0.581, 0.568 $\to$ 0.661; clean WDI 0.767 $\to$ 0.752 (small cost).}} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+\noindent\emph{Interpretation.} (1)~Asking a VLM directly is uninformative: accuracy is near chance even with gold evidence, and it does not depend on whether the evidence is valid (0.469 valid vs.\ 0.447 invalid). Derender-then-execute is required to measure evidence quality. (2)~A DePlot parsing bug (a lone ``Year'' line taken as the header) dropped whole tables; fixing it raised gold answers 0.485 $\to$ 0.617 and every answer run was redone. (3)~With the 7B reader, learned $\approx$ oracle $\approx$ gold on WDI; on OWID, the selector was the gap until the bridge set models and the cascade. (4)~Failures are mostly moderate imprecision (5--25\% max error on 77\% of unreadable charts). A precision prompt (0.50), 2$\times$ upscaling (0.48), a DePlot+VLM ensemble (0.53, answers inconsistent) and a 32B reader (0.52 readable, answers 0.04 worse) do not help; a readability-aware selector has an upper bound of only +0.019 (0.583 $\to$ 0.602). (5)~LoRA on rendered charts is the lever that works, roughly neutral on OWID images. (6)~The OWID ``Change in'' charts are valid evidence for relative-change questions, but the frozen reader divides by a 0 start value; reading them as an index (post hoc, \texttt{-{}-change-charts}) moves the 32B cascade on T4a bridges from 0.592 to 0.705, level with the oracle set.
+
+%---------------------------------------------------------------------
+\section{Negative results}
+\label{app:neg}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Attempt & Outcome \\
+\midrule
+Direct VLM reader for answers & Near chance even with gold evidence (0.459--0.477) \\
+Training a dense retriever & Test pool ceiling stays at 0.058; dev gain was noise \\
+Per-country query decomposition & 3-chart pool ceiling falls to 0.00 \\
+Fine-tuning the encoder for real charts & T4a pairs 0.925 $\to$ 0.429; 0.200 with a facet loss \\
+Zero-shot set model on real charts & 0.243$\pm$0.226 (image only 0.352$\pm$0.066); house 0.205; dense 0.186 \\
+OCR-text features under publisher shift & 0.610 $\to$ 0.498 \\
+32B table reader & Answers 0.04 worse (v2 bridge), 0.05--0.08 worse (T4a); 0.470 vs.\ 0.551 on dense \\
+Precise prompt, 2$\times$ upscaling, reader ensemble & No consistent gain (readable 0.50 / 0.48 / 0.53 vs.\ 0.49) \\
+Readability-aware selection & Upper bound only +0.019; dropped \\
+Linear facet head replacing the VLM reader on T4a & Hurts: 0.784 $\to$ 0.425 (pairs), 0.798 $\to$ 0.441 (bridge) \\
+GRPO (Stage C) & 0.828 $\to$ 0.819 (v1 bridge), 0.243 $\to$ 0.089 (T4a, zero-shot) \\
+Caption dropout & No gain anywhere (e.g.\ T4a $N$=2: 0.480 vs.\ 0.471) \\
+Dense-chart adaptation and resolution & LoRA on dense charts, 1.5$\times$, precise prompt: none beats the 15-value reader \\
+Targeted reading as a general reader & Costs 0.04--0.07 on clean tracks; helps only dense bridges \\
+Learned scores as calibrated edges & CR 0.515 vs.\ strict 0.993--1.000 on T4a pairs (fused) \\
+FRED as a second real publisher & Abandoned: \texttt{robots.txt} disallows chart images \\
+CPU OCR to save GPU & Slower (3.3 s/chart) and less accurate (role words 21/26 vs.\ 26/26) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+%---------------------------------------------------------------------
+\section{Validity log and threats to validity}
+\label{app:validity}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}XX@{}}
+\toprule
+Problem found & Fix and effect \\
+\midrule
+Pair labels pointed at charts from other splits & Builder v2; leakage checks extended \\
+Ablation leaked twins back as within-lineage negatives & Strict twin exclusion \\
+Withheld charts leaked into pair labels & Caught by a new test \\
+Training pools held test charts (25\% of v1 pool sets) & Pools restricted to own split; retrained (0.832 $\to$ 0.814); old runs kept as \texttt{\_xsplitneg} \\
+$k>50$ silently used a 50-chart pool & Fixed; runs renamed \texttt{\_INVALID}; no reported number affected \\
+DePlot parser dropped tables on a lone ``Year'' line & Regression test; gold answers 0.485 $\to$ 0.617; all answer runs redone \\
+OWID role words ``women/men'' not recognized & Lexicon extended (post hoc; WDI features byte-identical) \\
+``Isle of Man'' read as the role ``man'' & Role read from the title line only (found on WDI v1 test pools) \\
+Region aggregates counted as countries in T4a & ISO-3 codes only; rebuilt \\
+Early VLM prompt called every OWID chart relative & New prompt chosen on training charts only \\
+32B markdown replies lost the levels/changes answer & Parser fixed; every 7B parse unchanged \\
+32B bar tables parsed as empty on OWID & Single-year layout handled; old runs invalidated \\
+Seed race between two set-scoring lanes & First attempt invalidated; rerun \\
+End-of-allocation guard renamed 32 \emph{finished} answer runs & Restored (status completed, report present); guard now checks \texttt{run.json} status \\
+Composable Recall entity matching and supplier rule & Fuzzy matching and alternate suppliers added; both earlier runs kept as \texttt{\_INVALID} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\noindent\textbf{Threats to validity.} (1)~Questions come from templates; T1 rewords them but keeps their programs. (2)~T4a has real images but one publisher and three families; the house and dense tracks are controlled but synthetic or semi-synthetic. (3)~The rule join was written with knowledge of the twins and templates. (4)~Strict success is a proxy for answerability, so answers are reported separately. (5)~OCR is an external model; image-only results are reported separately. (6)~$\beta$ and thresholds are tuned on small dev sets (6 lineage groups in v0). (7)~Post-hoc changes are all disclosed: the OWID role lexicon, the ``Isle of Man'' fix, the ``Change in'' rule and change-chart reading, the cascade order, the facet OR rule, the targeted-reading router threshold. (8)~3-chart test sets are small (53 on v1; seed spread up to $\pm$0.065). (9)~The human-review sheets are not yet filled in.
+
+%---------------------------------------------------------------------
+\section{Remaining work in detail}
+\label{app:next}
+\begin{enumerate}
+\item \textbf{Freeze and pre-register} (late Nov): fused BM25+ColQwen2 pools, 32B schema reader + LoRA y-axis, LoRA tables, cascade order and gate, LLM answer parse, and the T4b decision rule (learned or cascade must beat the frozen extraction pipeline by more than the lineage-bootstrap CI).
+\item \textbf{T4b} (Dec--Jan): 100--150 questions over heterogeneous real figures; per question 2--3 gold charts and 2--4 hard negatives (same topic, other year/group/definition); hand-transcribed needed cells verified by a second member (10--15 min per question, 20--35 person-hours); release URLs and SHA-256 hashes where images are not redistributable. Open team decisions: who annotates; images or URLs; whether T4a may keep a train split.
+\item \textbf{Human review}: fill \texttt{reports/edge\_cases/edge\_cases.csv} (51 stratified sets, 11 strata), the T1 paraphrase sheet (60 accepted + 29 rejected), and a 150-question T4a sample (3--4 person-hours); report agreement and disagreements.
+\item \textbf{Dense reading}: build the series-count router (\texttt{table-qa -{}-targeted-min-series 4}) and pre-register it on a new dense split or renderer; decide whether the 2\% tolerance on gap questions is the intended grade.
+\item \textbf{Structure}: fill \texttt{SelectionRecord.predicted\_alignment} at selection time from the join's plan; agree on the metric definitions; report calibrated acceptance next to strict success for learned models.
+\item \textbf{RQ5}: an agent-style VLM search baseline with per-question cost; accuracy-per-compute curves.
+\item \textbf{Beyond the course} (Feb--May): unseen twin families (per capita vs.\ absolute, other index base, smoothed vs.\ raw, cumulative vs.\ per period); typed compatibility heads; scale to 50k--150k charts and 1--2k human-verified questions.
+\end{enumerate}
+
+%---------------------------------------------------------------------
+%---------------------------------------------------------------------
+\section{Reproduction}
+\label{app:repro}
+\begin{scriptsize}
+\begin{verbatim}
+R=/scratch/<user>/chord                                    # bulk data root; never inside the repo
+python -m chord.cli smoke --offline --seed 42 --output-dir runs/fixture --data-root $R   # CPU-only check
+python -m chord.cli fetch-wdi | fetch-owid | fetch-owid-grapher   --data-root $R          # pinned snapshots
+python -m chord.cli render --config configs/data/chartlake_lite_wdi.yaml --data-root $R  # charts, twins, labels
+python -m chord.cli ocr | encode | encode-ocr-text | derender | colqwen-rank ...          # per-chart features
+python -m chord.cli train-pair | train-set | train-set-rl | finetune-pair ...            # learned models
+python -m chord.cli join-parse | paraphrase | answer-parse ...                            # LLM parsers, T1
+python -m chord.cli evaluate | evaluate-sets [--derender-join ...] [--hybrid-cascade]    # selectors, same pools
+python -m chord.cli llm-select ...                                                        # LLM reranker
+python -m chord.cli table-qa | targeted-read | reader-qa ...                              # answer accuracy
+python -m chord.cli composable-metrics --eval-dir runs/<eval run> ...                     # CR@k, Alignment-F1
+bash scripts/reproduce_preliminary.sh $R <python>        # rebuild every table and figure from finished runs
+\end{verbatim}
+\end{scriptsize}
+\noindent Every command also takes \texttt{-{}-owner <account>}; \texttt{scripts/make\_figures.py} writes \texttt{reports/figures/}. Full flags are in the README and \texttt{reports/preliminary.md} (``Reproduce'').
+
+\end{document}

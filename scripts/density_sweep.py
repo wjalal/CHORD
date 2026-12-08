@@ -9,6 +9,12 @@ standardized to the n = 8 operation mix (the primary read-out, fixed in q_DS_den
 accuracy, numeric-answer accuracy, and n - 8 differences with unpaired lineage-bootstrap CIs; then the paired targeted -
 full-table difference per n. Writes ``reports/density_sweep.json`` (``--stage b``: the bridge replication, lane DSB,
 ``reports/density_sweep_stage_b.json``).
+
+``--grade propagated`` (sg001, post hoc, a sensitivity analysis for the team's tolerance decision; not the reported metric)
+re-grades the scalar female-minus-male gap questions with the cell tolerance carried through the subtraction: correct iff
+|x - g| <= max(0.1, 0.02 * (|a| + |b|)), where a and b are the two reference cells. A reader whose every cell is within 2%
+always passes it; the stored strict grade (max(0.1, 2% of the gap)) does not. ``--grade lenient`` uses the stored lenient
+flag (max(0.5, 10%)). Other answers keep the strict grade. Output gets a ``_grade-<name>`` suffix.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ STAGE = "a"  # "b": the set-setting replication (lane DSB) on chartlake_lite_den
 DATASETS_B = {2: "chartlake_lite_dense_bridge_n2", 4: "chartlake_lite_dense_bridge_n4", 8: "chartlake_lite_dense_bridge"}
 
 
+GRADE = "strict"
 SPLIT = "test"  # "dev": our renderer's World Bank charts at the same density (lane RD, sg032)
 
 
@@ -50,14 +57,41 @@ def run_dir(n: int, reader: str) -> str:
     return f"tableqatg7b_{ev}" if reader == "targeted7b" else f"tableqa_{reader}{sfx}_{ev}"
 
 
-def load_rows(runs: Path, n: int, reader: str, ops: dict) -> list[dict] | None:
+def load_rows(runs: Path, n: int, reader: str, ops: dict, cells: dict | None = None) -> list[dict] | None:
     f = runs / run_dir(n, reader) / "gold_evidence_rows.jsonl"
     if not f.exists():
         return None
     rows = [json.loads(line) for line in f.read_text().splitlines()]
     for r in rows:
         r["op"] = ops[r["question_id"]]
+        if GRADE == "lenient" and r.get("answer_type") == "number":
+            r["correct"] = bool(r.get("correct_lenient"))
+        elif GRADE == "propagated" and r.get("answer_type") == "number":
+            x = r.get("parsed")
+            r["correct"] = x is not None and abs(float(x) - float(r["gold"])) <= max(0.1, 0.02 * cells[r["question_id"]])
     return rows
+
+
+def gap_cells(qf: Path, split: str) -> dict:
+    """|a| + |b| of each scalar-difference question's two reference cells (private tables; evaluation side only)."""
+    import pandas as pd
+    tables, out = {}, {}
+    for line in qf.read_text().splitlines():
+        q = json.loads(line)
+        pr = q["program"]
+        if q["split"] != split or q["answer_type"] != "number":
+            continue
+        assert pr.get("op") == "scalar" and pr.get("inner_op") == "difference" and len(q["gold_chart_ids"]) == 2, q["question_id"]
+        tot = 0.0
+        for cid in q["gold_chart_ids"]:
+            if cid not in tables:
+                tables[cid] = pd.read_parquet(qf.parent.parent / "tables" / f"{cid}.parquet")
+            t = tables[cid]
+            v = t[(t.entity_id == pr["entity"]) & (t.year == pr["year"])].value
+            assert len(v) == 1, (q["question_id"], cid)
+            tot += abs(float(v.iloc[0]))
+        out[q["question_id"]] = tot
+    return out
 
 
 def standardized(rows: list[dict], weights: dict) -> float:
@@ -85,14 +119,15 @@ def main() -> int:
     ap.add_argument("--data-root", required=True)
     ap.add_argument("--stage", choices=["a", "b"], default="a")
     ap.add_argument("--split", choices=["test", "dev"], default="test")
+    ap.add_argument("--grade", choices=["strict", "propagated", "lenient"], default="strict")
     a = ap.parse_args()
-    global STAGE, DATASETS, SPLIT
-    STAGE, SPLIT = a.stage, a.split
+    global STAGE, DATASETS, SPLIT, GRADE
+    STAGE, SPLIT, GRADE = a.stage, a.split, a.grade
     if STAGE == "b":
         DATASETS = DATASETS_B
     runs = Path(a.data_root) / "runs"
     root = runs.parent
-    ops, mix = {}, {}
+    ops, mix, cells = {}, {}, {}
     for n, d in list(DATASETS.items()):
         c = collections.Counter()
         qf = root / "data" / "datasets" / d / "questions" / "questions.jsonl"
@@ -105,12 +140,14 @@ def main() -> int:
                 ops[q["question_id"]] = q["program"].get("op")
                 c[q["program"].get("op")] += 1
         mix[n] = dict(c)
+        if GRADE == "propagated":
+            cells.update(gap_cells(qf, SPLIT))
     w8 = mix[8]
     raw = lambda rs: float(np.mean([r["correct"] for r in rs]))  # noqa: E731
     std = lambda rs: standardized(rs, w8)  # noqa: E731
     rng = np.random.default_rng(0)
     res = {"mix": mix, "by_n": {}, "diff_vs_8": {}, "targeted_minus_full": {}}
-    allrows = {(n, rd): load_rows(runs, n, rd, ops) for n in DATASETS for rd in READERS}
+    allrows = {(n, rd): load_rows(runs, n, rd, ops, cells) for n in DATASETS for rd in READERS}
     print("| n | reader | questions | raw [95% CI] | standardized to n8 mix [95% CI] | numeric | " +
           " | ".join(sorted(w8)) + " |")
     print("|---:|---|---:|---:|---:|---:|" + "---:|" * len(w8))
@@ -154,8 +191,12 @@ def main() -> int:
         lo, hi = np.quantile(d, [.025, .975])
         res["targeted_minus_full"][str(n)] = {"diff": raw(pr), "ci": [float(lo), float(hi)], "n": len(pr)}
         print(f"  n{n}: {raw(pr):+.3f} [{lo:+.3f}, {hi:+.3f}] (n = {len(pr)})")
-    (REPO / "reports" / ("density_sweep.json" if STAGE == "a" else "density_sweep_stage_b.json").replace(
-        ".json", "_dev.json" if SPLIT == "dev" else ".json")).write_text(json.dumps(res, indent=2, default=float))
+    res["grade"] = GRADE
+    name = ("density_sweep.json" if STAGE == "a" else "density_sweep_stage_b.json").replace(
+        ".json", "_dev.json" if SPLIT == "dev" else ".json")
+    if GRADE != "strict":
+        name = name.replace(".json", f"_grade-{GRADE}.json")
+    (REPO / "reports" / name).write_text(json.dumps(res, indent=2, default=float))
     return 0
 
 

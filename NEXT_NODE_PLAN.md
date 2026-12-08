@@ -1,4 +1,4 @@
-# Plan for the next node (updated 2026-11-28 by sislam76 at the end of sg032, Slurm 2490089; previous node sg035 / sislam76)
+# Plan for the next node (updated 2026-11-30 by sachinde on sg001, Slurm 2764045; previous node sg032 / sislam76)
 
 The state, results and evidence are in `reports/preliminary.md` and in `IMPLEMENTATION_STATUS.md`, sections "Round 5"
 to "Round 8". This file covers only what to do next, in order. The status of every item is in the tables below.
@@ -20,7 +20,7 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
    active window's index and fails). Run `squeue -j $SLURM_JOB_ID -o %L` first, and don't start a job that can't
    finish before the allocation ends.
 3. **Sanity checks.**
-   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 212 passed, 2 skipped (sg035, 2026-11-24).
+   - `CUDA_VISIBLE_DEVICES= python -m pytest -q` should give 216 passed, 2 skipped (sg001, 2026-11-30).
    - Run `nvidia-smi`, and check the job's memory limit: `sacct -j $SLURM_JOB_ID --format=ReqMem`. sg008 had
      80 GB, far below the node's 503 GB (see Gotchas).
 4. **Bookkeeping.** `ledger/allocations.jsonl` is absent from this repo copy, so no window's hours have been
@@ -51,8 +51,13 @@ to "Round 8". This file covers only what to do next, in order. The status of eve
 | Cascade, 32B schema reader (sg015) | Rule → VLM-schema → learned; `--hybrid-cascade`. 7B reader: T4a A 0.961 / B 0.864; 32B reader: **0.982 / 0.986 with any learned model** (learned adds ≤ 0.03); clean bridges 0.922; T1 below the parsed join | Report "Extraction with a learned fallback" |
 | Density sweep, matched concepts (sg035) | Done: 2 / 4 / 8 countries per chart, frozen readers; reference answers (n8-mix standardized) 0.684 / 0.615 / 0.557, **pre-registered P1 holds** (n2 − n8 +0.12 to +0.14, CIs exclude 0); n2 ≈ T4a (0.686), so the dense drop is density. Cells within 5% 0.72–0.75 / 0.66–0.71 / 0.54–0.57. Gap questions 0.03–0.14 at every n, even with 98.7% of needed cells within 5% (the 2% grade). n12 (1,536-token re-read, 3 seeds) 0.477. Our renderer (dev split) replicates, more steeply: 0.810 / 0.662 / 0.468 / 0.372. Targeted − full +0.02–0.03 at every n (n12 +0.017): no series-count router. **Stage B replicates** (0.689 / 0.652 / 0.573; n2 − n8 +0.142 [+0.081, +0.204]) | Report "Matched-concept density sweep" |
 | Selection across density (sg032) | Done: cascade 0.958 / 0.955 / 0.996 / 0.926 (n2 / n4 / n8 / n12) under the frozen dev-tuned β; S1 fails at n12, S2 (learned ≥ 0.90) fails at n2 / n4 / n12, S3 holds. Post hoc: the dev split saturates and picks low β; with β fixed at 2.0 the cascade is 0.996–1.000 at every n and learned falls only at n12 (0.793). Reading degrades with density; extraction-based selection does not | Report "Selection across density" |
-| phi-4 reranker, second LLM family (sg032) | Done on the clean bridges (original v2 prompt, no tuning): 0.743 / 0.716 / 0.669, 3-chart 0.415 / 0.306 / 0.299; beats Qwen-32B everywhere, but the learned set models keep the 3-chart lead (+0.30 / +0.42 / +0.42 > CI half-widths). Stage A (lane PHA): 0.956 / 0.921 / 0.906, above Qwen-32B and the learned pair everywhere. Real-renderer tracks (lane PHB): beats 32B on 5 / 6, 0.23–0.44 below the cascade on the bridges, and beats the zero-shot learned set models there (T4a B 0.652 vs 0.243) | Report "A second LLM family" |
+| phi-4 reranker, second LLM family (sg032) | Done on the clean bridges (original v2 prompt, no tuning): 0.743 / 0.716 / 0.669, 3-chart 0.415 / 0.306 / 0.299; beats Qwen-32B everywhere, but the learned set models keep the 3-chart lead (+0.30 / +0.42 / +0.42 > CI half-widths). Stage A (lane PHA): 0.956 / 0.921 / 0.906, above Qwen-32B and the learned pair everywhere. Real-renderer tracks (lane PHB): beats 32B on 5 / 6, 0.23–0.44 below the cascade on the bridges, and beats the zero-shot learned set models there (T4a B 0.652 vs 0.243). Paraphrased tracks (sg001, lane PHP): ≥ 32B on 7 / 8; P2 / P3 fail (house B 3-chart 0.442; shallow paraphrase pools) | Report "A second LLM family" |
 | 32B reranker 3-chart diagnosis (sg035) | Done, negative for the reranker: v2 names 3 charts on 12 / 53, 9 / 85, 38 / 194 three-chart questions (right on 11 / 12, 9 / 9, 31 / 38). Size-neutral v3 (dev 3-chart 0.151) and coverage-rule v4 (dev 0.264, 2-chart 0.796) both fail their dev gates, so no test runs; the learned set models' 3-chart advantage (0.71) stands. Caveat: v2 on dev scores 2-chart 0.770, so the 0.80 floor was miscalibrated; v4 is +0.035 over v2 on dev | Report "Why the 32B reranker fails on 3-chart questions" |
+| Dense value reading: pixel line tracer (sg001) | **Fixed for line charts.** `scripts/line_tracer.py` (gridline lattice + exact line colours + end-label colours; LoRA table fallback), built on train charts only. Pre-registered (lane TR): dense n8 A 0.551 → 0.733, B 0.568 → 0.644, both CIs exclude 0 (sg040's bar met); P3 failed (T4a A −0.043). Post-hoc v2 (lane TR2, block capped at gridlines): dense A / B 0.779 / 0.798, n2 / n4 / n12 0.886 / 0.843 / 0.627, T4a 0.793 / 0.827; cascade answers dense 0.73 / 0.75 | Report "Pixel line tracer" |
+| Gap-question grade (sg001) | Sensitivity done (post hoc): tolerance carried through the subtraction lifts gap questions 0.11 → 0.79 at n2; density effect grows (n2 − n8 +0.19 to +0.22). Recommend strict primary + propagated alongside | Report "Gap-question grade, sensitivity analysis" |
+| β sensitivity across density (sg001) | Done (post hoc, lane SDS): cascade 0.989–1.000 for every β ≥ 1 at n2–n12; S1's failure was the dev tie rule picking β < 1. Learned pair best at β 2–4 (n12 0.876 at β 8) | Report "β sensitivity curve" |
+| Renderer-diverse training (sg001) | Done (lanes MR / MRL / MRA / MRG, all bars held): training on our + the house renderer (no OWID) lifts zero-shot learned sets on OWID's grapher 0.356 → 0.698 (caption dropout 0.873), house B 0.205 → 0.806, house A 0.415 → 0.810; dense B 0.186 → 0.329 with 3-country training (3-chart 0), **0.752 with 8-country mixed training** (lane MRD; cascade 0.964 → 0.981). No more variants on these test splits | Report "Renderer-diverse training" |
+| Composable metrics across density (sg001) | Done (lane CM): join / cascade CR 0.96–0.99 at every n; learned acceptance 0.65–0.68 at n4 / n12 | Report "Composable Recall@k" table |
 | T4a OWID grapher (real renderer) | Done (sg031). Stage A: **zero-shot learned image-only pair 0.925 vs frozen parsed join 0.373** (pre-registered rule: learned wins); small train split 0.968; post-hoc "Change in" rule → join 0.968. Stage B: **zero-shot set model collapses (0.243 ± 0.226; image-only set 0.352 ± 0.066)**, frozen parsed join 0.327, small train split 0.915 (image-only 0.811), post-hoc join 0.986. 32B reranker 0.700 (A) / 0.600, 3-chart 0.124 (B) | Report "Track T4a" |
 
 ## Where things stand (test split, 3 seeds)
@@ -98,7 +103,25 @@ main.tex. What main.tex proposes, what exists, and what the evidence says to bui
 | Scale (100k–500k charts), Plotly / Vega-Lite renderers | ~1k charts per dataset; our renderer, OWID's, and a second house renderer (sg236) | Renderer conventions (index axes) drive the extraction failures |
 | Real-harvested track (1–2k human questions) | T4a (automatic GT) only; T4b unstarted | The decisive test of the claim |
 
-**Start here (updated 2026-11-28 at the end of sg032 / sislam76, Slurm 2490089).** The course deliverable is due at the end of November.
+**Start here (updated 2026-11-30 on sg001 / sachinde, Slurm 2764045).** Round 11 in IMPLEMENTATION_STATUS.
+- **Done on sg001:**
+  - *Dense value reading* (the open problem since sg025): the pixel line tracer clears sg040's pre-registered bar on both stages
+    (lane TR); its no-harm-on-T4a prediction failed; the post-hoc v2 fixes that and lifts every track (lane TR2). **Team decision
+    needed:** accept v2 as the frozen reader, or confirm it on a fresh dense split, before citing v2 numbers as confirmatory.
+  - *Gap-question grade*: propagated-tolerance sensitivity; recommendation in the report. *β*: full sensitivity curve; the fix is the
+    dev tie rule (largest β on ties) or a fixed β = 2. *Composable metrics* on the density runs.
+  - *phi-4 on the paraphrased tracks* (lane PHP; confound: phi-4 wrote the paraphrases): ≥ Qwen-32B on 7 / 8 tracks (P1 holds);
+    3-chart 0.442 on house B (P2 fails narrowly); drop ≤ 0.10 on 4 / 8 (P3 fails, mostly shallow BM25 paraphrase pools). Report
+    "A second LLM family", paraphrased tracks.
+  - *Renderer-diverse training* (lanes MR / MRL / MRA / MRG): the learned models' zero-shot collapse on new renderers was mostly a
+    single-renderer training artefact (T4a B 0.356 → 0.698–0.873 with no OWID label); with density-matched mixed training the dense
+    bridge goes 0.186 → 0.752 (lane MRD). **Next, if pursued:** confirm on a fresh split (needs new OWID grapher fetches; ask first) and
+    try a third training renderer there, not on these test splits.
+  - Tests 216 passed, 2 skipped (4 new in `tests/test_line_tracer.py`); `reproduce_preliminary.sh` exits 0, older figures byte-identical,
+    new `figures/dense_tracer_test.png`.
+- Previous start-here (sg032) follows.
+
+**Start here (sg032, 2026-11-28 / sislam76, Slurm 2490089).** The course deliverable is due at the end of November.
 - **Done on sg032 (report, IMPLEMENTATION_STATUS "Round 10", status table):**
   - *Density sweep completed*: n12 has three seeds at 1,536 tokens (0.477), and our renderer replicates the effect more steeply
     (dev split, 0.810 / 0.662 / 0.468 / 0.372; lane RD). Figure `figures/dense_series_count_test.png` now spans 2–12.

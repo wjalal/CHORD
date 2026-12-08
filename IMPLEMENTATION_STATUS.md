@@ -695,3 +695,35 @@ Plan: `NEXT_NODE_PLAN.md` §2. Env: `/home/mdalwai/.conda/envs/chord` (3.10.22, 
   Lane PHB (real renderers): T4a B 0.652, house B 0.742, dense B 0.533 (3-chart 0.345 / 0.400 / 0.187); pairs 0.795 / 0.751 /
   0.756. Beats Qwen-32B on 5 / 6 tracks and the zero-shot learned set models on the real-renderer bridges; the cascade stays best.
 
+
+## Round 11 (2026-11-30, sg001 as sachinde, Slurm 2764045): dense value reading, grading, β sensitivity, phi-4 on paraphrases
+
+- **Pixel line tracer** (`scripts/line_tracer.py`; lanes TR, pre-registered, and TR2, post-hoc v2; `scripts/tracer_eval.py` →
+  `reports/tracer_eval{,_v2}.json`). Reads OWID grapher line charts from pixels + OCR (gridline lattice, exact line colours, end-label
+  colours for names) with the LoRA r42 table as fallback; writes a derender run that `table-qa --derender` reads. Built on train-split
+  charts only. Pre-registered bar B1 (sg040's dense bar) **holds**: reference answers dense n8 A 0.551 → 0.733 (+0.183 [+0.126, +0.243]),
+  B 0.568 → 0.644 (+0.075 [+0.034, +0.118]); P1 and P2 hold; **P3 fails** (T4a A −0.043). Diagnosed on T4a train charts (end labels
+  abutting the lines stretched the year grid); v2 caps the plot block at the gridlines (post hoc): dense A 0.779, B 0.798, n2 / n4 / n12 A
+  0.886 / 0.843 / 0.627, T4a A / B 0.793 / 0.827; cascade answers dense 0.73 / 0.75, T4a 0.81 / 0.84.
+- **Gap-question grade sensitivity** (`density_sweep.py --grade {propagated,lenient}`, post hoc): the tolerance carried through the
+  subtraction lifts gap questions 0.11 → 0.79 at n2 and keeps the density conclusion (n2 − n8 +0.19 to +0.22 vs +0.12 to +0.14 strict).
+  Recommendation: strict stays primary, propagated reported alongside.
+- **`diagnose_extraction.py --splits`** restricts the cell-accuracy diagnosis to given splits (development off the test split).
+- **Composable metrics across density** (lane CM; `cm_eval_dense_n{2,4,12}_rrf_k20{,_beta2}`, `cm_eval_dense_rrf_k20_beta2`;
+  `composable_summary.py` rows): join / cascade CR 0.96–0.99 at every density; learned pair acceptance 0.65–0.68 at n4 / n12.
+- **β sensitivity across density** (lane SDS, post hoc; `eval_dense*_rrf_k20_beta{0.5,1,4,8}`): cascade 0.989–1.000 for every β ≥ 1 at
+  n2–n12; learned pair best at β 2–4 (n12 still rising: 0.413 / 0.620 / 0.793 / 0.861 / 0.876 for β 0.5–8). The S1 failure was the dev tie
+  rule picking β < 1 on a saturated dev split; tie-break toward the largest β, or fix β = 2.
+- **phi-4 on the paraphrased tracks** (lane PHP; `phi4_v2_*para*`; confound: phi-4 wrote the paraphrases). Strict: T1 WDI A 0.680, v1
+  bridge 0.578 (3-chart 0.245), OWID A 0.933, OWID bridge 0.693 (0.304), T4a × para A 0.677 / B 0.591 (0.301), house × para A 0.614 /
+  B 0.699 (0.442). P1 (≥ 32B on ≥ 6 / 8) holds (7 / 8); P2 (3-chart ≤ 0.40) fails on house B; P3 (drop ≤ 0.10 on ≥ 6 / 8) fails (4 / 8),
+  mostly shallow BM25 paraphrase pools (ceilings 0.64–0.73 on three tracks).
+- **Renderer-diverse training** (lanes MR, MRL, MRA, MRG; `configs/data/chartlake_lite_mixrender{,_bridge}.yaml`; `scripts/rebase_set_model.py`
+  points a trained set / pair model at another dataset's index and OCR, weights unchanged). Training: the T4a World Bank families with the
+  unemployment lineages drawn by the house renderer, no OWID chart. All pre-registered bars hold. Learned set alone, zero-shot → mixed (plain /
+  listwise / caption dropout): T4a B 0.356 → 0.698 / 0.808 / 0.873; house B 0.205 → 0.806 / 0.814 / 0.779; dense B 0.186 → 0.329 / 0.328 /
+  0.304 (3-chart stays 0: density, not renderer). Pairs: house A 0.415 → 0.810, dense / T4a A 0.973 / 0.976 → 0.958 / 0.958. Cascade unchanged
+  (within 0.01). Extra plain seeds 45–49 (declared before any result): T4a B 0.797, house B 0.819, dense B 0.331. Set models scored on the GPU;
+  the stopped CPU runs are `evalsets_{t4a_owidgb,houseb}_mixb_k40_INVALID_stopped_cpu`.
+- **Renderer × density** (lane MRD; `chartlake_lite_mixrender_dense_bridge`): 8-country mixed-renderer training lifts the dense bridge's
+  learned set 0.186 → 0.752 (3-chart 0.044 → 0.373); MRD1 / MRD2 hold, MRD3 (cascade within 0.01) fails upwards (0.964 → 0.981).

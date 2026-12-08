@@ -8,6 +8,8 @@ DATA_ROOT="${1:?usage: reproduce_preliminary.sh DATA_ROOT [PYTHON]}"
 PYTHON="${2:-python}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
+"$PYTHON" scripts/tracer_eval.py --data-root "$DATA_ROOT" > /dev/null  # reports/tracer_eval.json (lane TR)
+"$PYTHON" scripts/tracer_eval.py --data-root "$DATA_ROOT" --version tr2 > /dev/null  # reports/tracer_eval_v2.json (lane TR2)
 "$PYTHON" scripts/make_figures.py --data-root "$DATA_ROOT"
 "$PYTHON" scripts/report_tables.py --data-root "$DATA_ROOT" > reports/tables_generated.md
 "$PYTHON" scripts/hybrid_fallback.py --data-root "$DATA_ROOT" > reports/tables_hybrid_generated.md  # fallback + cascade

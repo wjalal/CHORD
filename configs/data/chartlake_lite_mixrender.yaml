@@ -1,0 +1,16 @@
+# Renderer-diversity training set, pairs (sg001, lane MRA; the bridge version, lane MR, is chartlake_lite_mixrender_bridge): the World
+# Bank families of T4a (life expectancy, unemployment; same seed and sizes), with every unemployment lineage drawn by the second renderer
+# (chord/data/house_renderer.py) instead of the main one. No OWID chart. Used only to train zero-shot pair models, which are then
+# evaluated on the house / dense / T4a test splits; its own test split is not reported.
+source: multi
+snapshots: {world_bank: wdi_2026-10-23}
+dataset_name: chartlake_lite_mixrender
+indicator_families: [life_expectancy, unemployment]
+house_renderer_prefix: wdi_unemployment_
+seed: 42
+n_families: 40
+n_entities: 3
+years: [2016, 2020]
+max_twins_per_chart: null
+themes: [plain, grid, dark, mono]
+holdout_themes: [soft]

@@ -537,5 +537,6 @@
       ]
     }
   },
-  "targeted_minus_full": {}
+  "targeted_minus_full": {},
+  "grade": "strict"
 }

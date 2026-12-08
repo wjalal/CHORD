@@ -471,6 +471,38 @@ def tracks_figure(runs: Path, out: Path) -> dict:
     return data
 
 
+def tracer_figure(out: Path) -> dict:
+    """Pixel line tracer (sg001, lanes TR / TR2): reference-chart answers, LoRA table reader vs the tracer hybrid, from
+    reports/tracer_eval{,_v2}.json (scripts/tracer_eval.py; strict grade, n8-mix standardized, paired 95% CIs)."""
+    v1 = json.loads((REPO / "reports" / "tracer_eval.json").read_text())
+    v2 = json.loads((REPO / "reports" / "tracer_eval_v2.json").read_text())
+    tracks = ["dense n2, A", "dense n4, A", "dense n8, A", "dense n12, A", "dense n8, B", "T4a, A", "T4a, B"]
+    labels = ["Dense\n2", "Dense\n4", "Dense\n8", "Dense\n12", "Dense 8\nStage B", "T4a\nA", "T4a\nB"]
+    data = {t: {"lora": v1[f"{t}/strict"]["lora_std"], "v1": v1[f"{t}/strict"]["tracer_std"], "v1_ci": v1[f"{t}/strict"]["ci"],
+                "v2": v2[f"{t}/strict"]["tracer_std"], "v2_ci": v2[f"{t}/strict"]["ci"]} for t in tracks}
+    fig, ax = plt.subplots(figsize=(9, 3.6), dpi=150, facecolor=SURFACE)
+    _style(ax)
+    x = list(range(len(tracks)))
+    w = 0.26
+    bars = [("LoRA table reader (r42)", "lora", SLOTS[0]), ("Tracer v1 (pre-registered)", "v1", SLOTS[1]),
+            ("Tracer v2 (post hoc)", "v2", SLOTS[2])]
+    for i, (lab, key, color) in enumerate(bars):
+        xs = [xi + (i - 1) * w for xi in x]
+        ys = [data[t][key] for t in tracks]
+        ax.bar(xs, ys, width=w - 0.03, color=color, label=lab)
+        for xx, yy in zip(xs, ys):
+            ax.annotate(f"{yy:.2f}", (xx, yy), xytext=(0, 2), textcoords="offset points", ha="center", fontsize=6, color=INK2)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, fontsize=8)
+    ax.set_ylabel("Reference-chart answers (strict)", fontsize=8, color=INK)
+    ax.set_ylim(0.3, 1.0)
+    ax.legend(loc="upper right", fontsize=7, frameon=False, ncol=3)
+    fig.tight_layout()
+    fig.savefig(out, facecolor=SURFACE)
+    plt.close(fig)
+    return data
+
+
 def series_count_figure(runs: Path, out: Path) -> dict:
     """Matched-concept density sweep (sg035): reference-chart answers (n8-mix standardized) and cells within 5% by countries
     per chart. Numbers come from scripts/density_sweep.py's loaders and from runs/diag_extract_dense*/summary.json."""
@@ -577,6 +609,9 @@ def main() -> None:
     if all((runs / f"diag_extract_{t}" / "summary.json").exists() for t in ("dense", "dense_n2", "dense_n4")):
         d = series_count_figure(runs, figs / "dense_series_count_test.png")
         (figs / "dense_series_count_test.json").write_text(json.dumps(d, indent=2, default=str))
+    if (REPO / "reports" / "tracer_eval.json").exists() and (REPO / "reports" / "tracer_eval_v2.json").exists():
+        d = tracer_figure(figs / "dense_tracer_test.png")
+        (figs / "dense_tracer_test.json").write_text(json.dumps(d, indent=2))
     print(f"wrote figures to {figs}")
 
 

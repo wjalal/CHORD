@@ -70,14 +70,20 @@ def main() -> int:
     ap.add_argument("--ocr", required=True)
     ap.add_argument("--derender", action="append", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--splits", nargs="+", default=None, help="only these splits' charts (default: all)")
     a = ap.parse_args()
     dr = DataRoot(a.data_root)
     ds = load_dataset(dr, a.dataset)
     corpus = ds.store.public_corpus()
     ocr = load_ocr(dr, a.ocr, corpus)
     spec_dir = dr.path(a.dataset) / "render_specs"
+    keep = set(corpus.ids())
+    if a.splits:
+        prov = (dr.path(a.dataset) / "provenance" / "charts.jsonl").read_text().splitlines()
+        keep = {r["chart_id"] for r in map(json.loads, prov) if r["split"] in a.splits}
+    ids = [c for c in corpus.ids() if c in keep]
     true, group = {}, {}
-    for cid in corpus.ids():
+    for cid in ids:
         t = ds.store.table(cid)
         true[cid] = {lab: dict(zip(g["year"].astype(int), g["value"].astype(float)))
                      for lab, g in t.groupby("entity_label")}
@@ -87,7 +93,7 @@ def main() -> int:
     summary = {}
     for rel in a.derender:
         tables = load_ocr(dr, rel, corpus)
-        rows = [{"chart_id": c, "group": group[c], **chart_quality(true[c], tables[c], ocr[c])} for c in corpus.ids()]
+        rows = [{"chart_id": c, "group": group[c], **chart_quality(true[c], tables[c], ocr[c])} for c in ids]
         write_jsonl(out / f"{Path(rel).name}.jsonl", rows)
         by = collections.defaultdict(list)
         for r in rows:

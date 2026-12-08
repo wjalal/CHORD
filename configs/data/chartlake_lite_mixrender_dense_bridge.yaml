@@ -1,0 +1,16 @@
+# Renderer-diverse AND density-matched training set (sg001, lane MRD): the dense bridge's own World Bank families (8 countries x 10 years,
+# same seed and sizes as chartlake_lite_dense_bridge), with every unemployment lineage drawn by the house renderer. No OWID chart. Used only
+# to train zero-shot set models for the dense bridge (completes renderer x density: lane MR's mixed set had 3-country charts).
+source: multi
+snapshots: {world_bank: wdi_2026-10-23}
+dataset_name: chartlake_lite_mixrender_dense_bridge
+bridge: true
+indicator_families: [life_expectancy, unemployment]
+house_renderer_prefix: wdi_unemployment_
+seed: 42
+n_families: 20
+n_entities: 8
+years: [2011, 2020]
+max_twins_per_chart: null
+themes: [plain, grid, dark, mono]
+holdout_themes: [soft]
