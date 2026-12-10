@@ -11,3 +11,19 @@ __pycache__/
 .venv/
 logs/
 *.partial
+
+# Course reports (submitted separately, not part of the public code release)
+/final_report/
+/interim_report/
+/interim_report.zip
+/intermsubmission.tex
+/intermsubmission_template_backup.tex
+
+# Agent working notes and Claude-generated Markdown
+/CLAUDE.md
+/PROMPT.md
+/CHORD_implementation_plan.md
+/IMPLEMENTATION_STATUS.md
+/NEXT_NODE_PLAN.md
+/HANDOFF.md
+/reports/preliminary.md

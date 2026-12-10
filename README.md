@@ -1,158 +1,248 @@
-# CHORD-Lite / ChartLake-Lite
+# CHORD: Composable Multi-Chart Retrieval
 
-A preliminary implementation of **CHORD: Composable Multi-Chart Retrieval**. Its research question: given
-identical candidate pools and an identical final budget, does operation-conditioned pair compatibility select
-*valid* two-chart evidence more often than independent top-2 retrieval, when the corpus holds topical twins
-that are incompatibly aligned?
+Many questions over statistical reports need two or three charts, yet chart retrieval scores each chart on its own.
+CHORD studies **composable** multi-chart retrieval: returning a small set of charts whose entities, years and units
+actually line up for the question.
 
-- Research proposal: `main.tex`
-- Staged plan and compute constraint: `CHORD_implementation_plan.md`
-- Implementation spec: `PROMPT.md`
-- Current progress: `IMPLEMENTATION_STATUS.md`
+This repository contains:
 
-## Bulk storage: the per-node data root
+- **ChartLake-Lite**, a benchmark of chart collections rendered from real World Bank WDI and Our World in Data (OWID)
+  tables. It plants lookalike "twin" charts and labels every candidate set by executing the question's program.
+- **The CHORD system**, which has these stages:
+  1. OCR and image features for each chart.
+  2. A BM25 + ColQwen2 candidate pool for each question.
+  3. Learned pair and set compatibility models.
+  4. An abstention-gated cascade: rule join → VLM-schema join → learned model.
+  5. A derender-then-execute answer reader.
+- **Every baseline and stress track** from the paper: top-k relevance, a 32B LLM reranker, reworded questions (T1),
+  OWID's own published images (T4a), an unseen "house" renderer, and dense charts.
 
-Bulk files are never stored in the repository. This covers datasets, rendered charts, embeddings, run outputs and
-model caches. Every command that touches them needs an **absolute data root on the current node**:
+With twins present, relevance-only selection falls from 0.80 to 0.29. On fused pools the cascade reaches the
+retrieval ceiling on 10 of the 12 clean, T1 and T4a test sets. Answer accuracy is then limited by chart reading.
 
-```bash
-python -m chord.cli <command> --data-root /scratch/<user>/chord ...
-# or: export CHORD_DATA_ROOT=/scratch/<user>/chord
+## Contents
+
+- [Repository layout](#repository-layout)
+- [Dependencies](#dependencies)
+- [Data access](#data-access)
+- [Quick start (CPU, offline)](#quick-start-cpu-offline)
+- [Reproducing the main results](#reproducing-the-main-results)
+- [Leakage safeguards](#leakage-safeguards)
+- [Copyright and license](#copyright-and-license)
+
+## Repository layout
+
+```text
+chord/                 Python package; every command is `python -m chord.cli <subcommand>`
+  cli.py, jobs.py      CLI entry point and job logic
+  data/                source fetchers (WDI, OWID, OWID grapher, FRED), renderer, twins, question generation
+  programs/            question programs and the oracle that labels candidate sets from displayed rows
+  retrieval/           BM25, SigLIP2 embeddings, OCR, ColQwen2, diagnostics
+  compatibility/       pair and set compatibility models
+  selection/           evidence-set selection, joins and the cascade
+  evaluation/          selection metrics, reader QA, table QA
+configs/               default config and one YAML per dataset version (configs/data/)
+scripts/               end-to-end pipelines, figure/table builders, LoRA reader training
+tests/                 pytest suite (CPU, offline)
+reports/               generated figures (reports/figures/), metric tables, review sheets, slides
+env/                   pinned CPU dependency lock file
 ```
 
-There is no default, because each member's node has its own scratch path. On first use the data root gets this
-layout:
+## Dependencies
+
+- **Python 3.10 or newer.** The code is kept 3.10-compatible.
+- **CPU path.** This covers rendering, the offline fixture, the oracle, BM25 and the test suite. It needs `numpy`,
+  `pandas`, `pyarrow`, `matplotlib`, `Pillow` and `PyYAML`, as declared in `pyproject.toml`. Exact versions are
+  pinned in `env/requirements-cpu.lock.txt`.
+- **GPU path.** This covers encoding, OCR, training and VLM readers. It needs one NVIDIA A100 (40–80 GB) and the
+  `gpu` extra: `torch`, `transformers`, `accelerate`, `huggingface_hub`, `safetensors`, `scikit-learn`, `scipy`
+  and `peft`.
+- **Downloads.** Fetching data needs the `download` extra (`requests`).
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"                 # CPU path + tests
+pip install -e ".[dev,gpu,download]"    # full pipeline
+```
+
+`scripts/prepare_environment.sh <data_root> python3` creates the same CPU environment under the data root.
+
+### Pretrained models
+
+The following models are downloaded from the Hugging Face Hub on first use. None of them are redistributed here.
+
+| Role | Model |
+|---|---|
+| Image / text embeddings | `google/siglip2-so400m-patch16-512` (ablation: `google/siglip2-base-patch16-256`) |
+| OCR of visible chart text | `Qwen/Qwen2.5-VL-3B-Instruct` |
+| Table and schema reader (+ our LoRA) | `Qwen/Qwen2.5-VL-7B-Instruct` |
+| LLM reranker baseline, parsers | `Qwen/Qwen2.5-VL-32B-Instruct` |
+| Visual late-interaction retrieval | `vidore/colqwen2-v1.0-hf` |
+| Chart-to-table baseline | `google/deplot` |
+| Question rewording (track T1) | `microsoft/phi-4` |
+
+## Data access
+
+**No bulk data is stored in this repository.** That covers datasets, rendered charts, embeddings, runs and model
+caches. Every command takes an absolute **data root** on local or scratch storage:
+
+```bash
+python -m chord.cli <command> --data-root /path/to/chord_data ...
+```
+
+On first use the data root gets this layout:
 
 ```text
 <data_root>/
-  .chord_storage.json        layout marker
-  data/raw/                  pinned source downloads (read-only after download)
-  data/normalized/
-  data/datasets/<name>/      immutable dataset versions (see chord/data/build.py)
-  data/embeddings/
-  runs/<run_id>/             run.json, resources.jsonl, metrics.json, handoff.md, logs/
+  data/raw/                  pinned source snapshots (read-only after download)
+  data/datasets/<name>/      immutable dataset versions (charts, public/private records, splits)
+  runs/<run_id>/             run.json, metrics.json, report.json, logs/
   cache/huggingface/         HF_HOME (if not already set)
-  cache/matplotlib/
-  envs/chord/                venv created by scripts/prepare_environment.sh
 ```
 
-The repository also gets convenience symlinks `data -> <data_root>/data`, `runs -> <data_root>/runs` and
-`cache -> <data_root>/cache`. These are git-ignored.
+The repo also gets git-ignored convenience symlinks `data`, `runs` and `cache`. Manifests store paths relative to
+the data root, so a data root can be copied between machines.
 
-- **Portable paths:** manifests store paths relative to the data root, such as
-  `data/datasets/x/charts/c_ab12.png`. A dataset copied to another node's data root keeps working.
-- **Symlinks are cosmetic:** code always joins paths onto the explicit `--data-root`, never onto the symlinks. Running
-  on a different node re-points the symlinks with a warning, and this cannot disturb a running job.
-- **Real directories are protected:** if a real `data/` directory already exists in the repo, the tool refuses to
-  replace it. Move its contents yourself.
+The real chart collections are built from public statistical tables. Each fetcher downloads its snapshot once,
+records its URL, access date, license and file hashes, and never re-downloads it:
 
-## Setup (CPU, no GPU or network needed)
-
-Python 3.10 or newer is required. `PROMPT.md` suggests 3.11, but the code stays 3.10-compatible, which is what the
-team's nodes have.
-
-```bash
-bash scripts/prepare_environment.sh /scratch/<user>/chord python3   # venv under the data root
-source /scratch/<user>/chord/envs/chord/bin/activate
-python -m pytest -q
-python -m chord.cli smoke --offline --seed 42 --output-dir runs/fixture --data-root /scratch/<user>/chord
-```
-
-The smoke run builds a synthetic fixture: fictional entities with ISO user-assigned `X..` codes and *generated*
-values, never real statistics. It then runs the whole pipeline:
-
-1. Render about 25 charts with twins.
-2. Generate verified questions.
-3. Retrieve with BM25 and random baselines.
-4. Select pairs (independent top-2, random edges, oracle compatibility).
-5. Judge every selection with the oracle and write `runs/fixture/report.{json,md}`.
-
-The command exits non-zero if any validation check fails.
-
-To build a dataset of about 100 charts (Phase 1 fixture gate):
-
-```bash
-python -m chord.cli render --config configs/data/chartlake_lite_fixture.yaml --limit 100 --data-root /scratch/<user>/chord
-python -m chord.cli verify-dataset --dataset data/datasets/chartlake_lite_fixture_v0 --data-root /scratch/<user>/chord
-```
-
-## GPU pipeline (real data)
-
-`scripts/pipeline_wdi_v1.sh` runs every step below end to end. Results are in `reports/preliminary.md`; figures are
-rebuilt by `python scripts/make_figures.py --data-root <root>`.
-
-| Step | Command | Notes |
+| Source | Command | Used by |
 |---|---|---|
-| Fetch World Bank snapshot | `fetch-wdi --snapshot wdi_2026-10-23` | Pinned; never re-downloaded |
-| Build datasets | `render --config configs/data/chartlake_lite_wdi_v1*.yaml` | Mixed, family-holdout and style-holdout variants |
-| Frozen SigLIP2 embeddings | `encode --model-id google/siglip2-so400m-patch16-512` | Resumable shards, dry-run plan, handoff |
-| Probe the encoder | `diagnose-encoder` | What the encoder can and cannot see |
-| Transcribe visible text | `ocr` | Qwen2.5-VL-3B reads text from pixels; its own input modality |
-| Embed transcripts | `encode-ocr-text` | Uses the encoder's text tower |
-| Pair-compatibility model | `train-pair [--use-ocr-text] [--exclude-twin-negatives]` | Checkpointed and resumable |
-| Selection evaluation | `evaluate --retriever bm25\|bm25_ocr\|siglip2 --pair-model … [--twin-density]` | β is tuned on dev only |
-| Frozen reader QA | `reader-qa --model-id Qwen/Qwen2.5-VL-7B-Instruct` | |
-| Fetch OWID snapshot | `fetch-owid --snapshot owid_2026-10-23` | Publisher holdout; `source: multi` configs |
-| Chart-to-table (DePlot) | `derender` | |
-| Derender-then-execute reader | `table-qa` | Answer-level evaluation |
-| Stage A fine-tuning | `finetune-pair` | Last-N SigLIP2 layers + pair head; writes a normal encode run |
-| Stage B set model | `train-set` | 3-chart bridge questions (`chartlake_lite_wdi_v1_bridge`) |
-| Stage B evaluation | `evaluate-sets [--expand 5x2 --expand-index …]` | Adaptive-size selection; hybrid pair/set scorer |
+| World Bank WDI | `fetch-wdi --snapshot wdi_2026-10-23` | WDI v0/v1/v2, bridge, holdout, house, dense |
+| Our World in Data | `fetch-owid --snapshot owid_2026-10-23` | OWID publisher-holdout sets |
+| OWID grapher (published images) | `fetch-owid-grapher --snapshot owidg_2026-10-26` | Track T4a |
+| FRED (OECD series) | `fetch-fred-graph --snapshot fredg_2026-10-28` | Track T4c (exploratory) |
 
-Generic pipelines: `scripts/pipeline_dataset.sh CONFIG TAG` and `scripts/pipeline_bridge.sh`.
-
-## How leakage is prevented by structure
-
-- **Private vs public records.** `ChartProvenance` and `QuestionRecord` are private ground truth.
-  `RetrievalChart` (chart ID, image path, image hash, *rendered* title, accompanying caption) and `PublicQuestion`
-  (ID and text) are the only inputs to retrievers and selectors. Touching a private field on a public record raises
-  `HiddenProvenanceError`. `PublicCorpus`, the retrievers and `select_evidence` all reject private record types.
-- **Labels come from rows.** The oracle (`chord/programs/oracle.py`) decides validity from the rows each chart
-  actually displays, conditioned on the question's program. Provenance strings are not used.
-- **Validity depends on the question.** An index-normalized twin is *invalid* for a level difference and *valid* for
-  a relative-change trend. A log-axis twin or a percent↔fraction conversion stays valid.
-- **Splits.** Splits are assigned per lineage group *before* twins are generated. The checker fails on any
-  cross-split lineage, image hash, or `(concept, entity)` source series.
-- **Oracle selector.** `OracleCompatibilityScorer` is labelled as an upper bound. It can only be built with an
-  explicit flag, and it still only sees the top-K pool.
-
-## Compute constraint
-
-Each of the four members has one A100 node with 32 cores for a **16-hour window**. Until an administrator confirms
-otherwise, that window is treated as the account's entire quota. The ledger enforces this:
+Datasets are then rendered deterministically from a config:
 
 ```bash
-python -m chord.cli budget check  --owner member_a --hours 4
-python -m chord.cli budget record --owner member_a --hours 4 --job-id slot1_encode --status planned
-python -m chord.cli budget report
+python -m chord.cli render --config configs/data/chartlake_lite_wdi_v1.yaml --data-root $ROOT
+python -m chord.cli verify-dataset --dataset data/datasets/chartlake_lite_wdi_v1 --data-root $ROOT
 ```
 
-- **Totals:** jobs are summed per owner. The tool warns at 14 h and refuses anything beyond 16 h.
-- **No automatic reset:** the limit changes only through `budget renew --verified-by <name> --evidence <ticket>`.
-- **Planning only:** the ledger is not a billing record. Reconcile it with scheduler accounting.
-- **Ownership:** only the account owner submits their own jobs.
+The snapshot name is only a label. Fetching it again today downloads the *current* upstream data, so the countries,
+years and numbers can differ slightly from the paper. The rendering, question generation and splits are seeded and
+deterministic given a snapshot.
 
-## Repository map vs `PROMPT.md` §3
+## Quick start (CPU, offline)
 
-The proposed layout is followed, with three differences:
+No GPU, network or downloaded data is needed. The smoke test builds a synthetic fixture with fictional entities and
+generated values, then runs the whole pipeline end to end.
 
-- Dataset versions live under `data/datasets/<name>/` rather than flat `data/{charts,provenance,...}`, so that
-  versions are immutable.
-- Units and measures live in `chord/data/units.py`.
-- The offline fixture lives in `chord/data/fixture.py`.
+```bash
+export ROOT=/path/to/chord_data
+python -m pytest -q
+python -m chord.cli smoke --offline --seed 42 --output-dir runs/fixture --data-root $ROOT
+```
 
-Phase 2–4 modules now exist:
+The smoke run does five things:
 
-- `retrieval/{siglip2,embed,ocr_optional,diagnostics}.py`
-- `compatibility/*`
-- `evaluation/{run,reader}.py`
-- `jobs.py`
-- `scripts/slurm_encode.sh`
+1. Renders about 25 charts with twins.
+2. Generates verified questions.
+3. Retrieves with BM25 and random baselines.
+4. Selects pairs (top-2, random, oracle upper bound).
+5. Judges every selection and writes `runs/fixture/report.{json,md}`.
 
-A Slurm training script (`slurm_train_pair.sh`) is not needed yet, because training takes under a minute per run.
+It exits non-zero if any validation check fails. `bash scripts/reproduce_fixture.sh` runs the same steps, using
+`CHORD_DATA_ROOT` for the data root.
 
-## Licenses
+## Reproducing the main results
 
-Fixture data is synthetic. Real sources will be added in Phase 1b, starting with World Bank WDI and then OWID. Each
-source records its URL, access date, license and attribution. Redistribution rights for derived charts are checked
-per indicator before any release.
+All GPU experiments ran on a single A100 per job. Every step is resumable and writes to a new `runs/<name>`
+directory. The pipelines below are the main entry points; each takes `CHORD_DATA_ROOT`, `CHORD_OWNER` (an account
+label for the compute-budget ledger) and optionally `PYTHON`.
+
+```bash
+export CHORD_DATA_ROOT=/path/to/chord_data CHORD_OWNER=$USER PYTHON=$(which python)
+
+# 1. Fetch pinned sources (once)
+python -m chord.cli fetch-wdi          --snapshot wdi_2026-10-23   --data-root $CHORD_DATA_ROOT
+python -m chord.cli fetch-owid         --snapshot owid_2026-10-23  --data-root $CHORD_DATA_ROOT
+python -m chord.cli fetch-owid-grapher --snapshot owidg_2026-10-26 --data-root $CHORD_DATA_ROOT
+
+# 2. Clean WDI v1 pairs: render -> SigLIP2 encode -> OCR -> pair models (3 seeds) -> evaluation
+bash scripts/pipeline_wdi_v1.sh
+
+# 3. 3-chart bridge questions: set models (3 seeds) and adaptive-size set selection
+bash scripts/pipeline_bridge.sh
+
+# 4. Any other test set from the paper (OWID, T4a, house, dense, ...): one config + tag
+bash scripts/pipeline_dataset.sh configs/data/chartlake_lite_owidgrapher.yaml owidg
+bash scripts/pipeline_dataset.sh configs/data/chartlake_lite_house.yaml house
+```
+
+The pipelines call the individual subcommands listed below. Run `python -m chord.cli <subcommand> --help` for the
+options of each.
+
+| Stage | Subcommand(s) |
+|---|---|
+| Per-chart features | `encode`, `ocr`, `encode-ocr-text` |
+| Candidate pools | `evaluate --retriever bm25_ocr`, `colqwen-rank` (fused pools) |
+| Learned pair / set models | `train-pair`, `train-set`, `finetune-pair` (Stage A ablation) |
+| Selection evaluation | `evaluate`, `evaluate-sets`, `composable-metrics` |
+| Extraction and joins | `derender`, `join-parse`, `answer-parse` |
+| Baselines | `llm-select` (32B reranker), `reader-qa` |
+| Answer reader | `table-qa`, `targeted-read`; LoRA training in `scripts/table_lora.py` and `scripts/schema_lora.py` |
+| Reworded questions (T1) | `paraphrase` |
+
+### Tables and figures
+
+Once the runs exist under the data root, one command rebuilds every reported figure and metric table. It needs no
+GPU or model inference.
+
+```bash
+bash scripts/reproduce_preliminary.sh $CHORD_DATA_ROOT $PYTHON
+```
+
+This writes `reports/figures/*.png|json` and `reports/tables_{generated,hybrid_generated,composable_generated}.md`.
+Learned-model numbers are means over seeds 42, 43 and 44. Oracle scorers are upper bounds and are labelled as such.
+
+### Compute
+
+Our runs fit in a 16-hour, one-A100 allocation per team member. `python -m chord.cli budget {check,record,report}`
+keeps a planning ledger per account.
+
+## Leakage safeguards
+
+- **Private and public records are separate.** Each chart's displayed table, render spec and provenance are private.
+  Retrievers and selectors only receive the chart image, its rendered title and caption, OCR text, embeddings and
+  the question text. Reading a private field from a public record raises `HiddenProvenanceError`.
+- **Labels come from rows.** The oracle (`chord/programs/oracle.py`) decides validity from the rows each chart
+  actually displays, conditioned on the question's program. The same twin can be valid for one question and invalid
+  for another.
+- **Lineage splits.** Splits are assigned per lineage group *before* any twin is generated. Training labels and pool
+  negatives come only from the question's own split. The dataset checker fails on any cross-split lineage, image
+  hash or source series.
+
+## Copyright and license
+
+© 2026 Sachin Deb, Wasif Jalal, S M Nayeemul Islam, Mohammad Dalwai
+Developed as a course project for **CSE 576: Topics in NLP, Fall 2026**, at **Arizona State University**.
+Course instructor: **Dr. Vivek Gupta**.
+
+### License
+
+The source code in this repository is released under the **MIT License** (see [`LICENSE`](LICENSE)). It covers
+these parts of the repository:
+
+- the `chord` package, `scripts/`, `tests/` and `configs/`
+- the generated figures and tables in `reports/`
+
+### Third-party notices
+
+The MIT License does **not** cover third-party data or models. They keep their own terms:
+
+- **World Bank World Development Indicators**: [CC BY 4.0](https://datacatalog.worldbank.org/public-licenses).
+  Source: The World Bank, World Development Indicators.
+- **Our World in Data**: charts and data are [CC BY 4.0](https://ourworldindata.org/faqs#can-i-use-or-reproduce-your-data)
+  unless stated otherwise. Some underlying series carry the terms of their original providers, which are recorded
+  per snapshot.
+- **FRED / OECD series** (exploratory track T4c only): subject to the
+  [FRED terms of use](https://fred.stlouisfed.org/legal/) and the OECD's terms.
+- **Pretrained models** are downloaded from the Hugging Face Hub and used under their own licenses. These are
+  SigLIP2, DePlot, ColQwen2, Phi-4 and the Qwen2.5-VL models (3B, 7B and 32B); see each model card. Our LoRA
+  adapters are derivatives of Qwen2.5-VL-7B and remain subject to its license. They are not distributed in this
+  repository.
+
+Charts rendered from these sources are derived works and must keep the source attribution above if redistributed.
+The offline test fixture is fully synthetic.
