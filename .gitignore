@@ -27,3 +27,10 @@ logs/
 /NEXT_NODE_PLAN.md
 /HANDOFF.md
 /reports/preliminary.md
+
+# Personal utilities, stray files and presentation material
+/0
+/load.py
+/load2.py
+/reports/progress_report.tex
+/reports/slides/

@@ -44,7 +44,7 @@ chord/                 Python package; every command is `python -m chord.cli <su
 configs/               default config and one YAML per dataset version (configs/data/)
 scripts/               end-to-end pipelines, figure/table builders, LoRA reader training
 tests/                 pytest suite (CPU, offline)
-reports/               generated figures (reports/figures/), metric tables, review sheets, slides
+reports/               generated figures (reports/figures/), metric tables, review sheets
 env/                   pinned CPU dependency lock file
 ```
 
